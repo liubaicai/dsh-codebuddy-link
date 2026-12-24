@@ -33,7 +33,9 @@ function harness(replies: Reply[] = [{ value: payload() }], withConversation = f
   let factory: any;
   const timers = new Map<number, () => void>();
   let nextTimer = 0;
+  let now = Date.now();
   const sandbox = {
+    Date: class extends Date { static override now() { return now; } },
     setInterval: (callback: () => void, delay: number) => { assert.equal(delay, 2000); const id = ++nextTimer; timers.set(id, callback); return id; },
     clearInterval: (id: number) => { timers.delete(id); },
     window: { __ModuleLoader__: { load: (entry: any) => {
@@ -107,7 +109,7 @@ function harness(replies: Reply[] = [{ value: payload() }], withConversation = f
   }
   return { exported, registrations, disposers, calls, state, render, renderComponent, cleanup, timers, definition: () => definition,
     remount: () => { cleanup.splice(0).forEach(dispose => dispose()); for (const setup of setups) { const dispose = setup(); if (dispose) cleanup.push(dispose); } },
-    tick: () => { for (const callback of timers.values()) callback(); }, disposed: () => disposed };
+    tick: () => { now += 2000; for (const callback of timers.values()) callback(); }, disposed: () => disposed };
 }
 // Successful default account: mount reads status, refreshes account, then models.
 function mounted(replies: Reply[] = [{ value: payload() }]) {
@@ -155,12 +157,13 @@ test('registers all native slots with exact keys and disposer propagation', () =
   assert.deepEqual(Array.from(app.exported.inject), ['slots']);
   assert.deepEqual(app.registrations.map(item => [item.options.name, item.options.id ?? item.options.key]), [
     ['settings.section', 'codebuddy-link'], ['plugins.bundle.config', 'dsh-codebuddy-link'], ['plugins.row.config', 'dsh-codebuddy-link#codebuddy-link'],
+    ['conversation.session.header.actions', 'codebuddy-link-status'],
   ]);
-  for (const registration of app.registrations.slice(1)) {
+  for (const registration of app.registrations.slice(1,3)) {
     assert.equal(registration.component({ view: 'summary' }), null);
     assert.equal((registration.component({ view: 'detail' }) as Element).type, app.registrations[0]!.component);
   }
-  app.disposers.forEach(dispose => dispose()); assert.equal(app.disposed(), 3); assert.equal(app.calls.length, 0);
+  app.disposers.forEach(dispose => dispose()); assert.equal(app.disposed(), 4); assert.equal(app.calls.length, 0);
 });
 
 test('compact account list shows quota precisely and has no removed controls or prose', async () => {
@@ -267,7 +270,7 @@ test('managed ready account supersedes legacy quota gate; empty and unauthentica
   }
 });
 
-test('discovered model chips toggle visibility and save only the seven editable settings', async () => {
+test('discovered model chips toggle visibility and save only changed settings', async () => {
   const discovered = {...payload(), catalogModels:[...payload().catalogModels, {id:'discovered-id', name:'Discovered'}]};
   const app = mounted([{value:payload()}, {value:discovered}, {value:discovered}]); app.render(); await settle();
   button(app.render(), '获取模型列表').props.onClick(); await settle();
@@ -280,8 +283,8 @@ test('discovered model chips toggle visibility and save only the seven editable 
   control(app.render(), '默认推理强度', 'select').props.onChange({target:{value:'ultracode'}});
   const save = button(app.render(), '保存设置'); save.props.onClick(); save.props.onClick(); await settle();
   assert.equal(app.calls.length, 5);
-  assert.deepEqual(JSON.parse(app.calls[4]!.init.body), {permissionMode:'acceptEdits', dangerouslySkipPermissions:false,
-    models:['basic','hidden','custom','discovered-id'], hiddenModels:['hidden','basic'], defaultModel:'discovered-id', fallbackModels:[], reasoningEffort:'ultracode'});
+  assert.deepEqual(JSON.parse(app.calls[4]!.init.body), {permissionMode:'acceptEdits',
+    models:['basic','hidden','custom','discovered-id'], hiddenModels:['hidden','basic'], defaultModel:'discovered-id', reasoningEffort:'ultracode'});
   assert.match(content(app.render()), /设置已保存/);
 });
 
@@ -290,8 +293,8 @@ test('removed runtime settings and tools survive save by being omitted, not rese
   const app = mounted([{value:response}, {value:response}]); app.render(); await settle();
   button(app.render(), '保存设置').props.onClick(); await settle();
   const saved = JSON.parse(app.calls[3]!.init.body);
-  assert.deepEqual(Object.keys(saved).sort(), ['models','hiddenModels','defaultModel','fallbackModels','permissionMode','reasoningEffort','dangerouslySkipPermissions'].sort());
-  assert.equal(saved.reasoningEffort, 'high');
+  assert.deepEqual(saved, {});
+  assert.equal(app.state[1].reasoningEffort, 'high');
   assert.equal(app.state[1].tools, 'CustomTool'); assert.equal(app.state[1].maxConcurrency, 7);
 });
 
@@ -320,6 +323,7 @@ test('hiding all models prevents save until an enabled default is chosen', async
   assert.equal(control(app.render(), '默认模型', 'select').props.value, '');
   assert.equal(button(app.render(), '保存设置').props.disabled, true);
   modelChip(app.render(), 'basic').props.onClick();
+  assert.equal(control(app.render(), '默认模型', 'select').props.value, 'basic');
   control(app.render(), '默认模型', 'select').props.onChange({target:{value:'basic'}});
   assert.equal(button(app.render(), '保存设置').props.disabled, false);
 });
@@ -543,6 +547,18 @@ test('browser login starts on click, validates official link, polls manually and
   assert.equal(app.calls.length, 8); assert.deepEqual(JSON.parse(app.calls[4]!.init.body), {flowId:'private-flow-id'});
   assert.deepEqual(app.calls.slice(-2).map(call => call.url), ['/plugins/codebuddy-link/refresh', '/plugins/codebuddy-link/models']);
   assert.doesNotMatch(JSON.stringify(app.state), /SHOULD-NOT-RENDER/);
+});
+
+test('expired browser login releases account controls and does not poll the OAuth service', async () => {
+  const app = mounted([{value:payload()}, {value:{...startReply(),expiresIn:1}}, {value:payload()}]);
+  app.render(); await settle(); button(app.render(),'添加账户').props.onClick(); await settle();
+  assert.equal(button(app.render(),'添加账户').props.disabled,true);
+  app.tick(); await settle();
+  const tree = app.render();
+  assert.match(content(tree),/登录链接已过期/);
+  assert.equal(button(tree,'添加账户').props.disabled,false);
+  assert.equal(nodes(tree).filter(node=>node.type==='a').length,0);
+  assert.deepEqual(app.calls.slice(3).map(c=>c.url),['/plugins/codebuddy-link/auth/start','/plugins/codebuddy-link/status']);
 });
 
 test('reauthorization targets one account and cancel preserves existing accounts', async () => {
@@ -819,6 +835,88 @@ test('unmounted account mutation cannot update state', async () => {
   const before = JSON.stringify(app.state); release(); await settle(); assert.equal(JSON.stringify(app.state), before); assert.equal(app.calls.length, 4);
 });
 
+test('settings cards validate and save CLI and display controls without disturbing model selection', async () => {
+  const expected = {agent:'reviewer', addDirs:['/project A','/project B'], autoCompact:'200000', toolMode:'minimal', strictMcp:true,
+    sideModel:'custom', sideEffort:'high', progressMode:'collapsed', followProgress:false, showHeaderBadge:true};
+  const saved = {...payload(), config:{...payload().config,...expected}};
+  const app = mounted([{value:payload()},{value:saved}]); app.render(); await settle();
+  const named = (label:string) => nodes(app.render()).find(n => n.props['aria-label'] === label)!;
+  const choose = (name:string,title:string) => button(named(name),title).props.onClick();
+  const type = (label:string,value:string) => named(label).props.onChange({target:{value}});
+  assert.ok(named('运行与生态')); assert.ok(named('功能与界面'));
+  assert.ok(!nodes(app.render()).some(n => n.props.role === 'tab'));
+  type('筛选模型','基础'); assert.ok(modelChip(app.render(),'basic')); assert.ok(!modelChip(app.render(),'custom'));
+  type('筛选模型','no-such-model'); assert.match(content(app.render()), /没有匹配/);
+  assert.equal(control(app.render(),'默认模型','select').props.value, 'basic');
+  for (const [label,value] of [['旁路模型','custom'],['旁路推理强度','high'],['主任务工具策略','minimal']] as const) {
+    control(app.render(),label,'select').props.onChange({target:{value}});
+  }
+  choose('会话标题栏徽标','开启'); choose('实时思考区','折叠'); choose('自动跟随输出','关闭'); choose('隔离外部 MCP','开启');
+  button(app.render(),'编辑目录').props.onClick();
+  for (const [label,invalid,valid] of [['默认 Agent','-invalid','reviewer'],['上下文自动压缩','99999','200000'],['附加工作区目录','../bad','/project A\n/project B\n/project A\n']] as const) {
+    type(label,invalid); assert.equal(named(label).props['aria-invalid'],true);
+    const save = button(app.render(),'保存设置'); assert.equal(save.props.disabled,true); save.props.onClick(); assert.equal(app.calls.length,3);
+    type(label,valid); assert.equal(button(app.render(),'保存设置').props.disabled,false);
+  }
+  button(app.render(),'保存设置').props.onClick(); await settle();
+  assert.deepEqual(JSON.parse(app.calls.at(-1)!.init.body), expected);
+  assert.ok(!button(app.render(),'撤销更改'));
+  type('筛选模型','custom'); modelChip(app.render(),'custom').props.onClick();
+  assert.equal(control(app.render(),'旁路模型','select').props.value,'');
+  choose('旁路提问与通俗解释','关闭'); choose('实时思考区','隐藏'); assert.ok(!named('自动跟随输出'));
+  button(app.render(),'撤销更改').props.onClick();
+  assert.equal(control(app.render(),'旁路模型','select').props.value,'custom');
+  assert.equal(button(named('实时思考区'),'折叠').props['aria-pressed'],true);
+});
+
+test('another panel can update permissions without losing a pending side change or having them reverted', async () => {
+  const remote = {...payload(), config:{...payload().config,permissionMode:'plan',dangerouslySkipPermissions:true}};
+  const saved = {...payload(), config:{...payload().config,sideEnabled:false}};
+  const app = mounted([{value:payload()},{value:remote},{value:payload()},{value:saved}]); app.render(); await settle();
+  app.tick(); await settle(); app.render(); assert.equal(control(app.render(),'权限模式','select').props.value,'plan');
+  const side = nodes(app.render()).find(n => n.props['aria-label'] === '旁路提问与通俗解释')!;
+  button(side,'关闭').props.onClick(); app.tick(); await settle();
+  button(app.render(),'保存设置').props.onClick(); await settle();
+  assert.deepEqual(JSON.parse(app.calls.at(-1)!.init.body), {sideEnabled:false});
+  assert.equal(control(app.render(),'权限模式','select').props.value,'dontAsk');
+});
+
+test('unrelated changes leave existing directory permissions including spaces untouched', async () => {
+  const initial = {...payload(),config:{...payload().config,addDirs:['/data/with space ','/data/other']}};
+  const app = mounted([{value:initial},{value:initial}]); app.render(); await settle();
+  control(app.render(),'权限模式','select').props.onChange({target:{value:'plan'}});
+  button(app.render(),'保存设置').props.onClick(); await settle();
+  assert.deepEqual(JSON.parse(app.calls.at(-1)!.init.body), {permissionMode:'plan'});
+});
+
+test('optional header reads local status once, supports mobile and does not start polling', async () => {
+  for (const showHeaderBadge of [true,false]) {
+    const app = harness([{value:{...payload(),config:{...payload().config,showHeaderBadge}}}]);
+    const header = app.registrations.find(r => r.options.name === 'conversation.session.header.actions')!;
+    const render = (mobile:boolean) => app.renderComponent(() => header.component({useMobile:()=>mobile}));
+    assert.equal(render(false),null); await settle();
+    assert.equal(content(render(true)), showHeaderBadge ? 'CB' : '');
+    assert.equal(content(render(false)), showHeaderBadge ? 'CodeBuddy 固定账户已授权' : '');
+    assert.equal(app.timers.size,0); assert.deepEqual(app.calls.map(c => c.url),['/plugins/codebuddy-link/status']);
+    app.cleanup.forEach(dispose => dispose());
+  }
+});
+
+test('collapsed preview and disabled scrolling survive live chunks and opening the row', () => {
+  const app = harness([],true), def = app.definition();
+  const row = app.registrations.find(r => r.options.key === def.kind)!;
+  const live = (chunk:object) => ({type:'assistant/live-chunk',seq:1,data:{turn:1,step:1,attemptId:'a',chunk}});
+  const start = {event:live({type:'block-start',blockType:'reasoning',codebuddyProgress:true,collapsed:true,followProgress:false}),location:{kind:'step'}};
+  const ctx = {key:'a',id:'a',start,state:def.start(null,start),current:new Map()};
+  const box = {clientHeight:100,scrollHeight:1000,scrollTop:10};
+  for (const text of ['first','second']) {
+    ctx.state = def.update(ctx,{event:live({type:'reasoning-delta',text})});
+    const node = def.buildViewNode(ctx);
+    const tree = app.renderComponent(() => row.component({node}), tree => { ((tree as Element).children[1] as Element).props.ref.current = box; }) as Element;
+    assert.equal(tree.props.open,false); tree.props.onToggle(); assert.equal(box.scrollTop,10);
+  }
+});
+
 test('CodeBuddy progress row opens on marked live reasoning and retires when the answer commits', () => {
   const app = harness([], true);
   const definition = app.definition();
@@ -859,7 +957,7 @@ test('CodeBuddy progress row opens on marked live reasoning and retires when the
   assert.equal(hidden.data.text, '');
   app.disposers.forEach(dispose => dispose());
   assert.equal(app.definition(), undefined);
-  assert.equal(app.disposed(), 4);
+  assert.equal(app.disposed(), 5);
 });
 
 test('CodeBuddy thinking follows new content until the reader scrolls back', () => {

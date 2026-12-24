@@ -3,6 +3,7 @@ import { AcpUsage } from './acp-usage.ts';
 import { acpLimitError, CodeBuddyLimitError } from './acp-error.ts';
 import { isSessionMetadata } from './acp-messages.ts';
 import { captureAcpDescendants } from './acp-cleanup.ts';
+import { resolveAcpOptions } from './config.ts';
 import { isModelIdentifier } from './metadata.ts';
 import { isRequestModelIdentifier } from './model-id.ts';
 import { NdjsonDecoder, type BridgeEvent } from './protocol.ts';
@@ -48,9 +49,15 @@ export async function* runCodeBuddyAcp(request: CodeBuddyRequest): AsyncGenerato
   if (request.model !== undefined && !isRequestModelIdentifier(request.model)) throw new TypeError('Invalid CodeBuddy request model id');
   if (request.fallbackModels !== undefined && (!Array.isArray(request.fallbackModels) || [...request.fallbackModels].some(id => id === 'default' || !isRequestModelIdentifier(id)))) throw new TypeError('Invalid CodeBuddy fallback models');
   const fallbackModels = [...new Set(request.fallbackModels ?? [])];
+  const { agent, addDirs, autoCompact, toolMode, strictMcp } = resolveAcpOptions(request);
   const executable = await resolveCodeBuddyBin(request.bin, request.cwd);
   if (request.signal?.aborted) throw abortError();
   const args = [...executable.args, '--acp', '--acp-transport', 'stdio', '--tools', 'default', '--no-session-persistence'];
+  if (agent) args.push('--agent', agent);
+  if (addDirs.length) args.push('--add-dir', ...addDirs);
+  if (autoCompact) args.push('--autocompact', autoCompact);
+  if (toolMode) args.push('--tool-mode', toolMode);
+  if (strictMcp) args.push('--strict-mcp-config');
   if (request.dangerouslySkipPermissions) args.push('--dangerously-skip-permissions');
   else args.push('--permission-mode', request.permissionMode ?? 'dontAsk');
   for (const [flag, value] of [['--system-prompt', request.systemPrompt], ['--append-system-prompt', request.appendSystemPrompt], ['--model', request.model], ['--effort', request.effort]] as const) {

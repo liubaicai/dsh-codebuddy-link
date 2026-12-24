@@ -1,7 +1,29 @@
+import { isAbsolute } from 'node:path';
 import { isRequestModelIdentifier } from "./model-id.js";
 export const CODEBUDDY_EFFORTS = ['auto', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'];
 export function isCodeBuddyEffort(value) {
     return typeof value === 'string' && CODEBUDDY_EFFORTS.includes(value);
+}
+function settingBoolean(key, value, fallback) {
+    if (value === undefined)
+        return fallback;
+    if (typeof value !== 'boolean')
+        throw new TypeError(`${key} must be a boolean`);
+    return value;
+}
+/** Validate both stored settings and direct ACP requests before spawning a child. */
+export function resolveAcpOptions(input) {
+    const { agent = '', addDirs = [], autoCompact = '', toolMode = '' } = input;
+    if (typeof agent !== 'string' || (agent && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(agent)))
+        throw new TypeError('Invalid agent');
+    if (!Array.isArray(addDirs) || addDirs.length > 16 || [...addDirs].some(dir => typeof dir !== 'string' || !isAbsolute(dir) || /[\x00-\x1f\x7f]/.test(dir)))
+        throw new TypeError('addDirs must contain at most 16 absolute directory paths');
+    if (typeof autoCompact !== 'string' || (autoCompact && autoCompact !== 'auto' && !/^(?:[1-9][0-9]{5}|1000000)$/.test(autoCompact))) {
+        throw new TypeError('autoCompact must be empty, auto or a decimal integer from 100000 to 1000000');
+    }
+    if (typeof toolMode !== 'string' || !['', 'cli', 'ptc', 'minimal', 'create'].includes(toolMode))
+        throw new TypeError('Invalid toolMode');
+    return { agent, addDirs: [...new Set(addDirs)], autoCompact, toolMode, strictMcp: settingBoolean('strictMcp', input.strictMcp, false) };
 }
 export function resolveConfig(entry = {}, env = process.env) {
     const value = (key, variable, fallback) => entry[key] ?? env[variable] ?? fallback;
@@ -65,6 +87,13 @@ export function resolveConfig(entry = {}, env = process.env) {
     if (!Array.isArray(fallback) || [...fallback].some(id => !isRequestModelIdentifier(id)))
         throw new Error('Invalid fallbackModels');
     const fallbackModels = [...new Set(fallback)];
+    const { sideModel = '', sideEffort = '', progressMode = 'expanded' } = entry;
+    if (sideModel !== '' && !isRequestModelIdentifier(sideModel))
+        throw new TypeError('Invalid sideModel');
+    if (sideEffort !== '' && !isCodeBuddyEffort(sideEffort))
+        throw new TypeError('Invalid sideEffort');
+    if (progressMode !== 'expanded' && progressMode !== 'collapsed' && progressMode !== 'hidden')
+        throw new TypeError('Invalid progressMode');
     const rawModelContext = value('modelContext', 'DSH_CODEBUDDY_MODEL_CONTEXT', {});
     const modelContextSource = typeof rawModelContext === 'string' ? JSON.parse(rawModelContext) : rawModelContext;
     if (!modelContextSource || typeof modelContextSource !== 'object' || Array.isArray(modelContextSource))
@@ -84,6 +113,7 @@ export function resolveConfig(entry = {}, env = process.env) {
         defaultModel: model, models: cleanModels, hiddenModels: [...new Set(hiddenModels)], fallbackModels,
         workspaceRoot: string('workspaceRoot', 'DSH_CODEBUDDY_WORKSPACE_ROOT'),
         permissionMode: mode, tools: string('tools', 'DSH_CODEBUDDY_TOOLS'),
+        ...resolveAcpOptions(entry),
         executionMode: 'autonomous',
         dangerouslySkipPermissions: bool('dangerouslySkipPermissions', 'DSH_CODEBUDDY_DANGEROUSLY_SKIP_PERMISSIONS', false),
         timeoutMs: number('timeoutMs', 'DSH_CODEBUDDY_TIMEOUT_MS', 600000),
@@ -95,6 +125,11 @@ export function resolveConfig(entry = {}, env = process.env) {
         modelContext,
         maxPromptChars: number('maxPromptChars', 'DSH_CODEBUDDY_MAX_PROMPT_CHARS', 1000000),
         askTool: bool('askTool', 'DSH_CODEBUDDY_ASK_TOOL', true),
+        sideEnabled: settingBoolean('sideEnabled', entry.sideEnabled, true),
+        sideModel: cleanModels.includes(sideModel) && !hiddenModels.includes(sideModel) ? sideModel : '',
+        sideEffort, progressMode,
+        followProgress: settingBoolean('followProgress', entry.followProgress, true),
+        showHeaderBadge: settingBoolean('showHeaderBadge', entry.showHeaderBadge, false),
     };
 }
 //# sourceMappingURL=config.js.map

@@ -122,12 +122,16 @@ export async function* runCodeBuddy(request) {
         throw new TypeError('Unsupported permissionMode');
     if (request.model !== undefined && !isRequestModelIdentifier(request.model))
         throw new TypeError('Invalid model id');
+    if (request.strictMcp !== undefined && typeof request.strictMcp !== 'boolean')
+        throw new TypeError('strictMcp must be a boolean');
     const executable = await resolveCodeBuddyBin(request.bin, request.cwd);
     if (request.signal?.aborted)
         throw abortError();
     if (request.dangerouslySkipPermissions !== undefined && typeof request.dangerouslySkipPermissions !== 'boolean')
         throw new TypeError('dangerouslySkipPermissions must be boolean');
     const args = [...executable.args, '--print', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--input-format', 'text', '--tools', request.tools ?? '', '--no-session-persistence'];
+    if (request.strictMcp === true)
+        args.push('--strict-mcp-config');
     // Never combine a restrictive permission mode with the explicit bypass flag.
     if (request.dangerouslySkipPermissions)
         args.push('--dangerously-skip-permissions');

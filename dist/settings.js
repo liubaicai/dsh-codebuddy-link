@@ -3,10 +3,10 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { resolveConfig } from "./config.js";
-const panelEditable = new Set(['permissionMode', 'models', 'hiddenModels', 'defaultModel', 'fallbackModels', 'reasoningEffort', 'dangerouslySkipPermissions', 'stallWarnMs']);
+const panelEditable = new Set(['permissionMode', 'models', 'hiddenModels', 'defaultModel', 'fallbackModels', 'reasoningEffort', 'dangerouslySkipPermissions', 'stallWarnMs',
+    'agent', 'addDirs', 'autoCompact', 'toolMode', 'strictMcp', 'sideEnabled', 'sideModel', 'sideEffort', 'progressMode', 'followProgress', 'showHeaderBadge']);
 // Persistence/internal updates also retain legacy administrator settings and discovered metadata.
-const editable = new Set(['permissionMode', 'models', 'hiddenModels', 'defaultModel', 'fallbackModels', 'tools', 'modelContext',
-    'reasoningEffort', 'maxConcurrency', 'queueTimeoutMs', 'stallWarnMs', 'dangerouslySkipPermissions']);
+const editable = new Set([...panelEditable, 'tools', 'modelContext', 'maxConcurrency', 'queueTimeoutMs']);
 /** Keys written by older plugin versions. They are dropped on load so saved
  *  settings keep working after the setting was removed; never editable again. */
 const retired = new Set(['executionMode']);
@@ -41,7 +41,7 @@ export class SettingsStore {
             // Do not overwrite, silently discard unknown keys, or execute using fallback
             // permissions. A restart after external repair is the explicit recovery step.
             this.loadError = 'CodeBuddy settings could not be loaded. Provider and delegation are disabled. Repair the plugin settings.json file and restart DSH; the original file has not been changed.';
-            this.config = resolveConfig({ enabled: false, askTool: false, permissionMode: 'dontAsk', tools: '', dangerouslySkipPermissions: false }, {});
+            this.config = resolveConfig({ enabled: false, askTool: false, sideEnabled: false, permissionMode: 'dontAsk', tools: '', dangerouslySkipPermissions: false }, {});
         }
     }
     /** Browser patches cannot change administrator-only settings or discovery metadata. */
@@ -58,11 +58,20 @@ export class SettingsStore {
             throw new Error(this.loadError);
         const updates = withoutRetired(validateKeys(patch));
         const saved = { ...this.saved, ...updates };
-        const next = resolveConfig({ ...this.entry, ...saved });
+        const merged = { ...this.entry, ...saved };
+        const next = resolveConfig(merged);
         if (next.hiddenModels.includes(next.defaultModel))
             throw new Error('Default model must be enabled');
         if (!next.models.some(id => !next.hiddenModels.includes(id)))
             throw new Error('Enable at least one model');
+        if (Object.hasOwn(saved, 'addDirs'))
+            saved.addDirs = [...next.addDirs];
+        // Prune a previous selection when its model is hidden or removed, including full panel saves.
+        if (merged.sideModel && !next.sideModel) {
+            if (Object.hasOwn(updates, 'sideModel') && updates.sideModel !== this.config.sideModel)
+                throw new Error('sideModel must be enabled');
+            saved.sideModel = '';
+        }
         const availableFallbacks = next.fallbackModels.filter(id => id !== 'default' && next.models.includes(id) && !next.hiddenModels.includes(id));
         if (Object.hasOwn(updates, 'fallbackModels') && availableFallbacks.length !== next.fallbackModels.length) {
             throw new Error('Fallback models must be enabled concrete models, not default');

@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path'
 import { isRequestModelIdentifier } from './model-id.ts'
 
 export const CODEBUDDY_EFFORTS = ['auto', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'] as const
@@ -6,7 +7,34 @@ export function isCodeBuddyEffort(value: unknown): value is CodeBuddyEffort {
   return typeof value === 'string' && (CODEBUDDY_EFFORTS as readonly string[]).includes(value)
 }
 
-export interface PluginConfig {
+export interface AcpOptions {
+  agent: string
+  addDirs: string[]
+  autoCompact: string
+  toolMode: string
+  strictMcp: boolean
+}
+
+function settingBoolean(key: string, value: unknown, fallback: boolean): boolean {
+  if (value === undefined) return fallback
+  if (typeof value !== 'boolean') throw new TypeError(`${key} must be a boolean`)
+  return value
+}
+
+/** Validate both stored settings and direct ACP requests before spawning a child. */
+export function resolveAcpOptions(input: Partial<Record<keyof AcpOptions, unknown>>): AcpOptions {
+  const { agent = '', addDirs = [], autoCompact = '', toolMode = '' } = input
+  if (typeof agent !== 'string' || (agent && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(agent))) throw new TypeError('Invalid agent')
+  if (!Array.isArray(addDirs) || addDirs.length > 16 || [...addDirs].some(dir =>
+    typeof dir !== 'string' || !isAbsolute(dir) || /[\x00-\x1f\x7f]/.test(dir))) throw new TypeError('addDirs must contain at most 16 absolute directory paths')
+  if (typeof autoCompact !== 'string' || (autoCompact && autoCompact !== 'auto' && !/^(?:[1-9][0-9]{5}|1000000)$/.test(autoCompact))) {
+    throw new TypeError('autoCompact must be empty, auto or a decimal integer from 100000 to 1000000')
+  }
+  if (typeof toolMode !== 'string' || !['', 'cli', 'ptc', 'minimal', 'create'].includes(toolMode)) throw new TypeError('Invalid toolMode')
+  return { agent, addDirs: [...new Set<string>(addDirs)], autoCompact, toolMode, strictMcp: settingBoolean('strictMcp', input.strictMcp, false) }
+}
+
+export interface PluginConfig extends AcpOptions {
   enabled: boolean
   codebuddyBin: string
   defaultModel: string
@@ -31,6 +59,12 @@ export interface PluginConfig {
   modelContext: Record<string, number>
   maxPromptChars: number
   askTool: boolean
+  sideEnabled: boolean
+  sideModel: string
+  sideEffort: string
+  progressMode: 'expanded' | 'collapsed' | 'hidden'
+  followProgress: boolean
+  showHeaderBadge: boolean
 }
 
 export function resolveConfig(entry: Record<string, unknown> = {}, env = process.env): PluginConfig {
@@ -80,6 +114,10 @@ export function resolveConfig(entry: Record<string, unknown> = {}, env = process
   const fallback = entry.fallbackModels === undefined ? [] : entry.fallbackModels
   if (!Array.isArray(fallback) || [...fallback].some(id => !isRequestModelIdentifier(id))) throw new Error('Invalid fallbackModels')
   const fallbackModels = [...new Set<string>(fallback)]
+  const { sideModel = '', sideEffort = '', progressMode = 'expanded' } = entry
+  if (sideModel !== '' && !isRequestModelIdentifier(sideModel)) throw new TypeError('Invalid sideModel')
+  if (sideEffort !== '' && !isCodeBuddyEffort(sideEffort)) throw new TypeError('Invalid sideEffort')
+  if (progressMode !== 'expanded' && progressMode !== 'collapsed' && progressMode !== 'hidden') throw new TypeError('Invalid progressMode')
   const rawModelContext = value('modelContext', 'DSH_CODEBUDDY_MODEL_CONTEXT', {})
   const modelContextSource = typeof rawModelContext === 'string' ? JSON.parse(rawModelContext) : rawModelContext
   if (!modelContextSource || typeof modelContextSource !== 'object' || Array.isArray(modelContextSource)) throw new Error('modelContext must be an object')
@@ -96,6 +134,7 @@ export function resolveConfig(entry: Record<string, unknown> = {}, env = process
     defaultModel: model, models: cleanModels, hiddenModels: [...new Set(hiddenModels)], fallbackModels,
     workspaceRoot: string('workspaceRoot', 'DSH_CODEBUDDY_WORKSPACE_ROOT'),
     permissionMode: mode, tools: string('tools', 'DSH_CODEBUDDY_TOOLS'),
+    ...resolveAcpOptions(entry),
     executionMode: 'autonomous',
     dangerouslySkipPermissions: bool('dangerouslySkipPermissions', 'DSH_CODEBUDDY_DANGEROUSLY_SKIP_PERMISSIONS', false),
     timeoutMs: number('timeoutMs', 'DSH_CODEBUDDY_TIMEOUT_MS', 600000),
@@ -107,5 +146,10 @@ export function resolveConfig(entry: Record<string, unknown> = {}, env = process
     modelContext,
     maxPromptChars: number('maxPromptChars', 'DSH_CODEBUDDY_MAX_PROMPT_CHARS', 1000000),
     askTool: bool('askTool', 'DSH_CODEBUDDY_ASK_TOOL', true),
+    sideEnabled: settingBoolean('sideEnabled', entry.sideEnabled, true),
+    sideModel: cleanModels.includes(sideModel) && !hiddenModels.includes(sideModel) ? sideModel : '',
+    sideEffort, progressMode,
+    followProgress: settingBoolean('followProgress', entry.followProgress, true),
+    showHeaderBadge: settingBoolean('showHeaderBadge', entry.showHeaderBadge, false),
   }
 }

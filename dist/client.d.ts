@@ -27,7 +27,11 @@ type StepEvent = {
         step: number;
     };
 };
-type ProgressChunk = {
+type PreviewOptions = {
+    collapsed?: boolean;
+    followProgress?: boolean;
+};
+type ProgressChunk = PreviewOptions & {
     type: string;
     blockType?: string;
     codebuddyProgress?: true;
@@ -60,7 +64,7 @@ type ProgressMatch = {
         };
     };
 };
-type ProgressState = {
+type ProgressState = PreviewOptions & {
     attemptId: string;
     text: string;
     settled: boolean;
@@ -81,7 +85,7 @@ type ProgressNode = {
     anchorSeq: number;
     location: ProgressMatch['location'];
     visibility: 'hidden' | 'visible';
-    data: {
+    data: PreviewOptions & {
         text: string;
     };
 };

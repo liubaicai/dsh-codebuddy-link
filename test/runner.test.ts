@@ -37,6 +37,21 @@ test('argv stays literal, disables tools, supplies optional schema and never res
   assert.equal(args[args.indexOf('--json-schema') + 1], '{"type":"object"}');
   assert.ok(!args.includes('--resume') && !args.includes('--continue'));
 });
+test('print ignores ACP options and only opts into strict MCP when explicitly requested', async t => {
+  const f = await fixture(t);
+  for (const strictMcp of [undefined, false, true]) {
+    const events = await collect(runCodeBuddy({ ...f, prompt:'argv', strictMcp, agent:'other', addDirs:[f.cwd], autoCompact:'auto', toolMode:'create' }));
+    const result = events.at(-1);
+    assert.ok(result?.type === 'result');
+    const args: string[] = JSON.parse(result.text);
+    assert.ok(args.includes('--print'));
+    assert.equal(args.includes('--strict-mcp-config'), strictMcp === true);
+    assert.equal(args[args.indexOf('--tools') + 1], '');
+    assert.equal(args[args.indexOf('--permission-mode') + 1], 'dontAsk');
+    for (const flag of ['--acp', '--agent', '--add-dir', '--autocompact', '--tool-mode', '--dangerously-skip-permissions']) assert.ok(!args.includes(flag), flag);
+  }
+  await assert.rejects(collect(runCodeBuddy({...f, prompt:'argv', strictMcp:'false' as unknown as boolean})), /strictMcp/);
+});
 test('native execution sends exact tools, append prompt and explicit bypass without permission-mode conflict', async t => {
   const f = await fixture(t);
   const events = await collect(runCodeBuddy({ ...f, prompt: 'argv', tools: 'default', appendSystemPrompt: 'native guidance', dangerouslySkipPermissions: true }));

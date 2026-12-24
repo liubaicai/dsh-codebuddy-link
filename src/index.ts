@@ -5,6 +5,7 @@ import { CodeBuddyAdapter } from './adapter.ts'
 import { CODEBUDDY_EFFORTS, resolveConfig } from './config.ts'
 import { resolveEffort } from './effort.ts'
 import { CallRuntime } from './runtime.ts'
+import { runSideCommand } from './side.ts'
 import { SettingsStore } from './settings.ts'
 import { registerSettingsRoutes, type WebServerLike } from './web.ts'
 import { AccountStore, AccountAuthManager } from './accounts.ts'
@@ -34,10 +35,16 @@ export function apply(ctx: Context, entry: Record<string, unknown> = {}): void {
   }
   if (config.enabled) ctx.llm.registerAdapter(['codebuddy'], new CodeBuddyAdapter(config, undefined, sessionCwd, undefined, runtime))
   ctx.commands.register({
-    name: 'codebuddy', description: 'CodeBuddy bridge status, models and setup',
-    input: { hint: '<status|models|runs|help>' },
-    handler: ({ rawInput }) => {
+    name: 'codebuddy', description: 'CodeBuddy 旁路问答、人话解释、模型与运行状态',
+    input: { hint: 'ask <问题> | explain <文本> | status | models | runs | help' },
+    // DSH records command/run before dispatch, so opt out for all subcommands.
+    recordInput: false,
+    handler: ({ rawInput, agent, signal }) => {
       const command = rawInput.trim() || 'help'
+      const action = command.split(/\s/, 1)[0]
+      if (action === 'ask' || action === 'explain') {
+        return runSideCommand(store, runtime, action, command.slice(action.length).trimStart(), agent?.id, signal)
+      }
       if (command === 'runs') return { kind: 'success', text: JSON.stringify(runtime.snapshots(), null, 2) }
       if (command === 'status') return { kind: 'success', text: [
         '**CodeBuddy bridge**', ...(store.loadError ? [store.loadError] : []), `Enabled: ${config.enabled}`, `CLI: ${config.codebuddyBin || 'codebuddy (PATH)'}`,
@@ -50,8 +57,17 @@ export function apply(ctx: Context, entry: Record<string, unknown> = {}): void {
         'Authentication: fixed account or session-affine account pool; account credentials are injected per child. CLI-local login is used only before any plugin account has been managed.',
       ].join('\n') }
       if (command === 'models') return { kind: 'success', text: config.models.filter(id => !config.hiddenModels.includes(id)).map(id => `- codebuddy/${id}`).join('\n') }
-      if (command !== 'help') return { kind: 'error', text: `Unknown subcommand: ${command}. Use /codebuddy help.` }
-      return { kind: 'success', text: '/codebuddy status — configuration\n/codebuddy models — configured models\n/codebuddy runs — recent sanitized calls in this process\nSelect codebuddy/default in the DSH model picker. Install and sign in to the official CodeBuddy CLI first. Additional model IDs can be configured with DSH_CODEBUDDY_MODELS.' }
+      if (command !== 'help') return { kind: 'error', text: '未知的子命令，请使用 /codebuddy help 查看用法。' }
+      return { kind: 'success', text: [
+        '/codebuddy ask <问题> — 单次提问，不切换当前模型',
+        '/codebuddy explain <文本> — 用大白话解释粘贴的内容',
+        '这两条命令只发送本次输入，不发送 DSH 历史，禁用原生工具和 MCP。DSH 会记录命令结果，请勿粘贴密钥。',
+        '/codebuddy status — 查看配置',
+        '/codebuddy models — 查看已启用的模型',
+        '/codebuddy runs — 查看本进程最近的脱敏调用记录',
+        '/codebuddy help — 查看用法',
+        '请先安装并登录官方 CodeBuddy CLI。可在 DSH 模型选择器中选择 codebuddy/default，或通过 DSH_CODEBUDDY_MODELS 添加模型。',
+      ].join('\n') }
     },
   })
   if (!config.enabled || !config.askTool) return

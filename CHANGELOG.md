@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- Group accounts, searchable models, interface preferences and runtime options on one settings page. Save only edited fields and allow discarding unsaved changes.
+- Add standalone `/codebuddy ask` and `/codebuddy explain` commands with optional model and effort overrides. Each command disables built-in tools and external MCP servers. DSH retains command results.
+- Add an optional account status badge, preview visibility and automatic scrolling controls.
+- Expose optional ACP agent, additional directories, automatic compaction, tool mode and strict MCP configuration for main tasks.
+
 ## 0.4.1
 
 - Keep the live CodeBuddy reasoning preview scrolled to the newest output. Scrolling up pauses following, and returning to the bottom resumes it.

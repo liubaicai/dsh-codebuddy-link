@@ -1,7 +1,9 @@
 import { type ChildProcess } from 'node:child_process';
+import type { AcpOptions } from './config.ts';
 import { type BridgeEvent } from './protocol.ts';
 export type { BridgeEvent } from './protocol.ts';
-export interface CodeBuddyRequest {
+/** Print ignores native ACP settings except an explicit strictMcp for side commands. */
+export interface CodeBuddyRequest extends Partial<AcpOptions> {
     prompt: string;
     /** DSH session affinity only; never passed to the CLI. */
     sessionId?: string;

@@ -1,7 +1,16 @@
 export declare const CODEBUDDY_EFFORTS: readonly ["auto", "minimal", "low", "medium", "high", "xhigh", "max", "ultracode"];
 export type CodeBuddyEffort = typeof CODEBUDDY_EFFORTS[number];
 export declare function isCodeBuddyEffort(value: unknown): value is CodeBuddyEffort;
-export interface PluginConfig {
+export interface AcpOptions {
+    agent: string;
+    addDirs: string[];
+    autoCompact: string;
+    toolMode: string;
+    strictMcp: boolean;
+}
+/** Validate both stored settings and direct ACP requests before spawning a child. */
+export declare function resolveAcpOptions(input: Partial<Record<keyof AcpOptions, unknown>>): AcpOptions;
+export interface PluginConfig extends AcpOptions {
     enabled: boolean;
     codebuddyBin: string;
     defaultModel: string;
@@ -26,5 +35,11 @@ export interface PluginConfig {
     modelContext: Record<string, number>;
     maxPromptChars: number;
     askTool: boolean;
+    sideEnabled: boolean;
+    sideModel: string;
+    sideEffort: string;
+    progressMode: 'expanded' | 'collapsed' | 'hidden';
+    followProgress: boolean;
+    showHeaderBadge: boolean;
 }
 export declare function resolveConfig(entry?: Record<string, unknown>, env?: NodeJS.ProcessEnv): PluginConfig;

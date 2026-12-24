@@ -1,6 +1,28 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { resolveConfig } from '../src/config.ts'
+import { join } from 'node:path'
+import { CODEBUDDY_EFFORTS, resolveConfig } from '../src/config.ts'
+
+test('native CLI controls and side settings validate types, limits and literal values', () => {
+  const dirs = Array.from({length:16}, (_, i) => join(process.cwd(), `extra ${i}`))
+  const agent = '9.A_b-' + 'a'.repeat(58)
+  const config = resolveConfig({agent, addDirs:dirs, sideModel:'default'}, {})
+  assert.equal(config.agent, agent)
+  assert.deepEqual(config.addDirs, dirs)
+  assert.equal(config.sideModel, 'default')
+  for (const autoCompact of ['', 'auto', '100000', '999999', '1000000']) assert.equal(resolveConfig({autoCompact}, {}).autoCompact, autoCompact)
+  for (const toolMode of ['', 'cli', 'ptc', 'minimal', 'create']) assert.equal(resolveConfig({toolMode}, {}).toolMode, toolMode)
+  for (const sideEffort of ['', ...CODEBUDDY_EFFORTS]) assert.equal(resolveConfig({sideEffort}, {}).sideEffort, sideEffort)
+  for (const progressMode of ['expanded', 'collapsed', 'hidden']) assert.equal(resolveConfig({progressMode}, {}).progressMode, progressMode)
+  const invalidBools = ['true', 'false', 1, 0, null, {}]
+  for (const [key, values] of Object.entries({
+    agent:[null, true, '-foo', '.file', '_name', 'a b', 'a/b', 'id\n', agent+'x'],
+    addDirs:[null, dirs[0], new Array(1), [''], [1], ['../dir'], ['--agent'], [dirs[0]+'\0'], [dirs[0]+'\n'], [...dirs, process.cwd()]],
+    autoCompact:[null, 100000, 'AUTO', ' 100000', '99999', '1000001', '100k', '1e5', '100000.0', '+123456', '0100000', '123456\n'],
+    toolMode:[null, false, 'default', 'PTC'], strictMcp:invalidBools, sideEnabled:invalidBools, followProgress:invalidBools, showHeaderBadge:invalidBools,
+    sideModel:[null, true, 'a/b', 'default\n'], sideEffort:[null, true, 'unknown', ' high'], progressMode:[null, true, 'auto'],
+  })) for (const value of values) assert.throws(() => resolveConfig({[key]:value}, {}), new RegExp(key), `${key} ${JSON.stringify(value)}`)
+})
 
 test('fallback models default empty and validate strict ordered model IDs', () => {
   assert.deepEqual(resolveConfig({}, {}).fallbackModels, [])

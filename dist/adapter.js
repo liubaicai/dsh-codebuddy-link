@@ -61,6 +61,7 @@ export class CodeBuddyAdapter extends LlmAdapter {
             throw new Error('CodeBuddy model is not enabled in settings');
         // Host housekeeping (titles/compaction/etc.) must never acquire native tools.
         const autonomous = !options.purpose;
+        const { progressMode, followProgress } = cfg;
         const workspace = cfg.workspaceRoot || (options.sessionId ? this.sessionCwd(options.sessionId) : undefined);
         if (autonomous && !workspace)
             throw new Error('CodeBuddy autonomous execution requires a session workspace or explicit workspaceRoot');
@@ -98,8 +99,13 @@ export class CodeBuddyAdapter extends LlmAdapter {
                 open = type;
                 // The block-start marker survives Web reconnect replay without entering the text or final answer.
                 const start = { type: 'block-start', index, blockType: type };
-                if (autonomous && type === 'reasoning')
+                if (autonomous && type === 'reasoning' && progressMode !== 'hidden') {
                     start.codebuddyProgress = true;
+                    if (progressMode === 'collapsed')
+                        start.collapsed = true;
+                    if (!followProgress)
+                        start.followProgress = false;
+                }
                 chunks.push(start);
             }
             accumulated += text;
@@ -119,6 +125,11 @@ export class CodeBuddyAdapter extends LlmAdapter {
                 permissionMode: autonomous ? cfg.permissionMode : 'dontAsk', tools: autonomous ? 'default' : '',
                 ...(autonomous ? {
                     dangerouslySkipPermissions: cfg.dangerouslySkipPermissions,
+                    ...(cfg.agent ? { agent: cfg.agent } : {}),
+                    ...(cfg.addDirs.length ? { addDirs: [...cfg.addDirs] } : {}),
+                    ...(cfg.autoCompact ? { autoCompact: cfg.autoCompact } : {}),
+                    ...(cfg.toolMode ? { toolMode: cfg.toolMode } : {}),
+                    ...(cfg.strictMcp ? { strictMcp: true } : {}),
                     fallbackModels: cfg.fallbackModels.filter(id => id !== 'default' && id !== selectedModel && cfg.models.includes(id) && !cfg.hiddenModels.includes(id)),
                 } : {}),
                 timeoutMs: cfg.timeoutMs, signal: options.signal, authToken: await this.resolveAuthToken(),

@@ -3,11 +3,13 @@ import { access, readFile, realpath, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import type { AcpOptions } from './config.ts';
 import { isRequestModelIdentifier } from './model-id.ts';
 import { CodeBuddyProtocol, NdjsonDecoder, type BridgeEvent } from './protocol.ts';
 export type { BridgeEvent } from './protocol.ts';
 
-export interface CodeBuddyRequest {
+/** Print ignores native ACP settings except an explicit strictMcp for side commands. */
+export interface CodeBuddyRequest extends Partial<AcpOptions> {
   prompt: string;
   /** DSH session affinity only; never passed to the CLI. */
   sessionId?: string;
@@ -128,10 +130,12 @@ export async function* runCodeBuddy(request: CodeBuddyRequest): AsyncGenerator<B
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) throw new RangeError('timeoutMs must be a positive finite timer duration');
   if (request.permissionMode && !['dontAsk', 'plan', 'acceptEdits'].includes(request.permissionMode)) throw new TypeError('Unsupported permissionMode');
   if (request.model !== undefined && !isRequestModelIdentifier(request.model)) throw new TypeError('Invalid model id');
+  if (request.strictMcp !== undefined && typeof request.strictMcp !== 'boolean') throw new TypeError('strictMcp must be a boolean');
   const executable = await resolveCodeBuddyBin(request.bin, request.cwd);
   if (request.signal?.aborted) throw abortError();
   if (request.dangerouslySkipPermissions !== undefined && typeof request.dangerouslySkipPermissions !== 'boolean') throw new TypeError('dangerouslySkipPermissions must be boolean');
   const args = [...executable.args, '--print', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--input-format', 'text', '--tools', request.tools ?? '', '--no-session-persistence'];
+  if (request.strictMcp === true) args.push('--strict-mcp-config');
   // Never combine a restrictive permission mode with the explicit bypass flag.
   if (request.dangerouslySkipPermissions) args.push('--dangerously-skip-permissions');
   else args.push('--permission-mode', request.permissionMode ?? 'dontAsk');

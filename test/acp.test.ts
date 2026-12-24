@@ -382,6 +382,19 @@ test('ACP argv uses stdio native default tools and optional literal values witho
   assert.ok(!normal.includes('--dangerously-skip-permissions'));
 });
 
+test('ACP passes validated options as literal argv and rejects invalid requests before spawn', async t => {
+  const f = await fixture(t);
+  const dir = join(f.cwd, 'extra & $dir');
+  await collect(runCodeBuddyAcp({ ...f, prompt:'argv', agent:'reviewer.v1', addDirs:[dir, f.cwd, dir], autoCompact:'400000', toolMode:'ptc', strictMcp:true }));
+  const args: string[] = JSON.parse(await readFile(join(f.cwd, 'argv.json'), 'utf8'));
+  assert.deepEqual(args.slice(args.indexOf('--agent')), ['--agent', 'reviewer.v1', '--add-dir', dir, f.cwd, '--autocompact', '400000', '--tool-mode', 'ptc', '--strict-mcp-config', '--permission-mode', 'dontAsk']);
+  for (const invalid of [{agent:'--bad'}, {addDirs:['relative']}, {autoCompact:'4e5'}, {toolMode:'invalid'}, {strictMcp:'true' as unknown as boolean}]) {
+    let spawned = false;
+    await assert.rejects(collect(runCodeBuddyAcp({...f, ...invalid, prompt:'argv', onSpawn:() => { spawned = true; }})), TypeError);
+    assert.equal(spawned, false);
+  }
+});
+
 test('ACP inherits authentication through childEnv', async t => {
   const f = await fixture(t);
   const events = await collect(runCodeBuddyAcp({ ...f, prompt: 'env', authToken: 'test-token' }));

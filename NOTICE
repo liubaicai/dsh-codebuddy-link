@@ -3,7 +3,11 @@ dsh-codebuddy-link
 Architecture reference: amlyczz/dsh-agy-link
 https://github.com/amlyczz/dsh-agy-link
 Reference commit: e7084f0e574af2b422a2676156e2a1cdf9ec9d82
-Upstream license: MIT; see LICENSE for retained attribution and terms.
+Upstream license at that commit: MIT. See LICENSE for retained attribution and terms.
+
+The independently implemented single-page settings UI and additional controls
+also reference the design and features of amlyczz/dsh-agy-link at commit
+d809988004b3134bd258487dc4b6eedc9f975397 (MITNC).
 
 This project adapts the CLI-provider bridge pattern to Tencent CodeBuddy CLI.
 The CodeBuddy process runner, stream-json normalization, DSH structured-tool

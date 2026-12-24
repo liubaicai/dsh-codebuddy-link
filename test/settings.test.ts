@@ -44,6 +44,23 @@ test('fallback candidates persist normalized click order and pruning never block
   } finally { rmSync(dir, {recursive:true, force:true}) }
 })
 
+test('side model must be enabled and stale choices are cleared on partial and full model changes', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cb-side-settings-'))
+  t.after(() => rmSync(dir, {recursive:true, force:true}))
+  const entry = {models:['first', 'second'], sideModel:'first'}
+  const store = new SettingsStore(entry, join(dir, 'settings.json'))
+  store.updateFromPanel({hiddenModels:['first']})
+  assert.equal(store.config.sideModel, '')
+  assert.equal(new SettingsStore(entry, store.path).config.sideModel, '')
+  const saved = readFileSync(store.path, 'utf8')
+  for (const sideModel of ['first','unknown']) assert.throws(() => store.updateFromPanel({sideModel}), /enabled/)
+  assert.equal(readFileSync(store.path, 'utf8'), saved)
+  store.updateFromPanel({sideModel:'second', sideEnabled:false})
+  assert.equal(store.config.sideModel, 'second')
+  store.updateFromPanel({models:[], sideModel:'second'})
+  assert.equal(new SettingsStore(entry, store.path).config.sideModel, '')
+})
+
 test('panel updates preserve legacy administrator settings while internal metadata updates remain available', () => {
   const dir = mkdtempSync(join(tmpdir(), 'cb-panel-boundary-'))
   const path = join(dir, 'settings.json')
@@ -294,6 +311,8 @@ test('HTTP settings enforce method, same origin, JSON and publish refresh status
   try {
     const initial = await (await fetch(base+'/status')).json() as {config:Record<string,unknown>; runs:Record<string,unknown>[]}
     assert.equal(initial.config.executionMode,undefined); assert.equal(initial.config.dangerouslySkipPermissions,false)
+    const defaults = {agent:'', addDirs:[], autoCompact:'', toolMode:'', strictMcp:false, sideEnabled:true, sideModel:'', sideEffort:'', progressMode:'expanded', followProgress:true, showHeaderBadge:false}
+    for (const [key, value] of Object.entries(defaults)) assert.deepEqual(initial.config[key], value, key)
     assert.deepEqual(initial.config.fallbackModels, [])
     assert.equal(initial.config.reasoningEffort,'auto'); assert.equal(initial.config.maxConcurrency,2)
     assert.equal(initial.config.queueTimeoutMs,600000); assert.equal(initial.config.stallWarnMs,600000)
@@ -303,15 +322,26 @@ test('HTTP settings enforce method, same origin, JSON and publish refresh status
     assert.equal((await fetch(base+'/config')).status,405)
     assert.equal((await fetch(base+'/config',{method:'POST',headers:{'content-type':'application/json',origin:'https://evil.example'},body:'{}'})).status,403)
     assert.equal((await fetch(base+'/config',{method:'POST',body:'{}'})).status,415)
-    const saved = await fetch(base+'/config',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({models:['hy3'],fallbackModels:['hy3'],permissionMode:'plan',reasoningEffort:'high',executionMode:'bridge',dangerouslySkipPermissions:true,stallWarnMs:900000})})
+    const controls = {agent:'reviewer', addDirs:[dir], autoCompact:'300000', toolMode:'ptc', strictMcp:true, sideEnabled:false, sideModel:'hy3', sideEffort:'low', progressMode:'collapsed', followProgress:false, showHeaderBadge:true}
+    const saved = await fetch(base+'/config',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({models:['hy3'],fallbackModels:['hy3'],permissionMode:'plan',reasoningEffort:'high',executionMode:'bridge',dangerouslySkipPermissions:true,stallWarnMs:900000,...controls,addDirs:[dir,dir]})})
     assert.equal(saved.status,200); assert.equal(changed,1)
     const settings = await saved.json() as {config:Record<string,unknown>}
     assert.equal(settings.config.executionMode,undefined); assert.equal(settings.config.dangerouslySkipPermissions,true)
     assert.deepEqual(settings.config.fallbackModels, ['hy3'])
     assert.equal(settings.config.reasoningEffort,'high'); assert.equal(settings.config.maxConcurrency,2)
     assert.equal(settings.config.queueTimeoutMs,600000); assert.equal(settings.config.stallWarnMs,900000)
-    assert.equal(new SettingsStore({},join(dir,'settings.json')).config.stallWarnMs,900000)
-    for (const patch of [{tools:'default'}, {maxConcurrency:3}, {queueTimeoutMs:6000}, {timeoutMs:0}, {stallWarnMs:-1}, {stallWarnMs:null}, {modelContext:{hy3:1}}]) {
+    const restored = new SettingsStore({},join(dir,'settings.json'))
+    assert.equal(restored.config.stallWarnMs,900000)
+    const persisted = JSON.parse(readFileSync(restored.path, 'utf8'))
+    const snapshot = await (await fetch(base+'/status')).json() as {config:Record<string,unknown>}
+    for (const [key, value] of Object.entries(controls)) {
+      assert.deepEqual(settings.config[key], value, key)
+      assert.deepEqual(snapshot.config[key], value, key)
+      assert.deepEqual(persisted[key], value, key)
+      assert.deepEqual(restored.config[key as keyof typeof controls], value, key)
+    }
+    for (const patch of [{tools:'default'}, {maxConcurrency:3}, {queueTimeoutMs:6000}, {timeoutMs:0}, {stallWarnMs:-1}, {stallWarnMs:null}, {modelContext:{hy3:1}},
+      {agent:'--flag'}, {addDirs:['./relative']}, {autoCompact:100000}, {strictMcp:'true'}, {sideModel:'missing'}, {followProgress:null}, {showHeaderBadge:1}]) {
       const rejected = await fetch(base+'/config',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({permissionMode:'acceptEdits', ...patch})})
       assert.equal(rejected.status,400)
     }

@@ -3,6 +3,25 @@ import assert from 'node:assert/strict'
 import { CodeBuddyAdapter, type Runner } from '../src/adapter.ts'
 import { resolveConfig } from '../src/config.ts'
 
+test('only autonomous provider calls forward configured native CLI options', async () => {
+  const native = {agent:'reviewer', addDirs:[process.cwd()], autoCompact:'auto', toolMode:'minimal', strictMcp:true}
+  const calls: Parameters<Runner>[0][] = []
+  const runner: Runner = async function* (request) { calls.push(request); yield {type:'result',text:'ok'} }
+  const config = resolveConfig({workspaceRoot:process.cwd()}, {})
+  const adapter = new CodeBuddyAdapter(config, runner)
+  const options = {provider:'codebuddy', model:'default', messages:[]}
+  for await (const _ of adapter.stream(options)) {}
+  Object.assign(config, native)
+  for await (const _ of adapter.stream(options)) {}
+  for await (const _ of adapter.stream({...options, purpose:'session-title'})) {}
+  assert.equal(calls.length, 3)
+  for (const [key, value] of Object.entries(native)) {
+    assert.equal(Object.hasOwn(calls[0]!, key), false, key)
+    assert.deepEqual(calls[1]![key as keyof typeof native], value, key)
+    assert.equal(Object.hasOwn(calls[2]!, key), false, key)
+  }
+})
+
 test('disabled models cannot run even through stale session selection', async () => {
   let called = false
   const runner: Runner = async function* () { called = true; yield {type:'result',text:'ok'} }

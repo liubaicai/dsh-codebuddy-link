@@ -42,6 +42,23 @@ test('native mode uses CLI tools and final result without interpreting tool-shap
   assert.ok(!JSON.stringify(out).includes('OUTPUT_SECRET'))
 })
 
+test('only the live marker changes with preview settings, leaving the original transcript intact', async () => {
+  const runner:Runner = async function* () {
+    yield {type:'reasoning',delta:'working'}
+    yield {type:'result',text:'answer'}
+  }
+  for (const progressMode of ['expanded','collapsed','hidden'] as const) {
+    const out = await collect(new CodeBuddyAdapter({...cfg(),progressMode,followProgress:false},runner).stream(options))
+    const start = out.find(e=>e.type==='block-start' && e.blockType==='reasoning')
+    assert.ok(start)
+    assert.equal('codebuddyProgress' in start,progressMode !== 'hidden')
+    assert.equal('collapsed' in start,progressMode === 'collapsed')
+    assert.equal('followProgress' in start ? start.followProgress : undefined,progressMode === 'hidden' ? undefined : false)
+    assert.deepEqual(out.filter(e=>e.type==='reasoning-delta').map(e=>e.text),['working'])
+    assert.deepEqual(out.filter(e=>e.type==='text-delta').map(e=>e.text),['answer'])
+  }
+})
+
 test('native fallback keeps streamed output and does not enable bypass implicitly', async () => {
   const config=cfg(); config.dangerouslySkipPermissions=false; config.permissionMode='plan'
   const runner:Runner=async function* (request) {

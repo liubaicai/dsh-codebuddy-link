@@ -7,7 +7,7 @@
 - **模型提供方与多账户**：在 DSH 中选择 `codebuddy/default`，支持浏览器添加多个账户、固定账户或账户池轮询；同一会话优先绑定同一账户，每账户最多同时执行 1 个调用。仅从未管理账户的安装保留本机 CLI 登录回退；启用账户管理后缺失/失效授权会明确失败，不悄悄换身份。
 - **ACP 原生执行（固定）**：Provider 主调用始终通过 ACP stdio 使用 CodeBuddy CLI 原生完整工具完成读写和命令，DSH 接收进度及最终结果；不再提供 bridge/DSH 工具协议解析模式（旧配置中的 `executionMode` 自动迁移，不可降级回旧模式）。
 - **独立委派**：`codebuddy_ask` 接收一个独立问题，不自动发送 DSH 历史，默认关闭原生工具。
-- `/codebuddy status`、`/codebuddy models`、`/codebuddy runs`、`/codebuddy help`。
+- `/codebuddy ask <问题>`、`/codebuddy explain <文本>`，以及 `status`、`models`、`runs`、`help` 子命令。
 - 主模型与独立委派共享思考强度默认值、进程内 FIFO 并发队列；设置页提供脱敏调用诊断和无进展提醒。
 - 文本与思考流、usage、取消、超时、Windows npm 启动器及进程树回收。
 
@@ -28,7 +28,7 @@ npm install -g @tencent-ai/codebuddy-code
 需要本机安装 Git。公开仓库使用 HTTPS，不要求 SSH 密钥。将 `web` 替换成实际使用的 DSH profile：
 
 ```sh
-dsh plugin --profile web add "git+https://github.com/liubaicai/dsh-codebuddy-link.git#v0.4.1"
+dsh plugin --profile web add "git+https://github.com/liubaicai/dsh-codebuddy-link.git#v0.5.0"
 ```
 
 仓库**包含已构建的 dist**，安装不依赖 TypeScript、开发依赖或安装时构建脚本。CI 会重新构建并检查提交的产物，避免源码与产物不一致。
@@ -41,13 +41,13 @@ dsh plugin --profile web add "git+https://github.com/liubaicai/dsh-codebuddy-lin
 
 ### 3. 无 Git 安装：使用 Release 包
 
-从 [v0.4.1 发布页](https://github.com/liubaicai/dsh-codebuddy-link/releases/tag/v0.4.1) 下载 `.tgz`，可使用同页 `SHA256SUMS.txt` 核对 SHA-256。进入下载目录后执行：
+从 [v0.5.0 发布页](https://github.com/liubaicai/dsh-codebuddy-link/releases/tag/v0.5.0) 下载 `.tgz`，可使用同页 `SHA256SUMS.txt` 核对 SHA-256。进入下载目录后执行：
 
 ```powershell
-dsh plugin --profile web add .\dsh-codebuddy-link-0.4.1.tgz
+dsh plugin --profile web add .\dsh-codebuddy-link-0.5.0.tgz
 ```
 
-macOS/Linux 使用 `./dsh-codebuddy-link-0.4.1.tgz`。本地文件请带 `./`、`.\` 或使用绝对路径，不要只给裸文件名。
+macOS/Linux 使用 `./dsh-codebuddy-link-0.5.0.tgz`。本地文件请带 `./`、`.\` 或使用绝对路径，不要只给裸文件名。
 
 ### 4. 启用与升级
 
@@ -57,17 +57,18 @@ GitHub 安装或 Actions 不会读取你的 CodeBuddy 凭据；模型请求只�
 
 ## 设置面板与多账户
 
-安装并重启后，在 **设置 → CodeBuddy** 或插件详情页打开面板：
+安装并重启后，在 **设置 → CodeBuddy** 或插件详情页打开同一套单页面板。账户操作立即生效。模型、功能与界面、运行与生态共用底部保存栏，只提交改动过的字段。「撤销更改」会恢复最近读取的设置，保留已经完成的账户操作。
 
 - 账户卡片支持浏览器添加、重命名、启停、重新授权、单账户刷新和删除；积分及模型查询按账户隔离。固定模式明确选择一个账户，账户池为新会话轮询分配，同一会话保持进程内绑定（最多保留 1024 个最近会话，重启清空）。账户失效/移除后新调用可重新选择；已经排队的身份改变会报错，执行中的调用不切换、不重放。
-- 进入面板自动刷新账户，再获取模型列表。也可手动刷新；通过模型文本按钮启停并选择默认模型。候选目录不代表账户调用权限。手动模型输入、JSON 导入、并发/排队/提醒/tools 控件已从面板移除，使用预设默认值，现有管理员配置仍保留。
-- 安全说明位于“模型与独立委派设置”后的 `?` 浮层；危险权限说明支持悬停和键盘聚焦；运行记录默认折叠。
+- 进入面板自动刷新账户，再获取模型列表。按名称或 ID 筛选只影响列表显示。点击模型按钮可以启停模型，停用旁路模型时旁路命令恢复跟随默认模型。实际可用性取决于账户权限。
+- 「功能与界面」提供旁路命令、会话标题栏徽标、实时思考区和自动跟随设置。徽标显示插件的授权概况，在标题栏挂载和同一页面的设置面板更新时刷新，不能据此判断本次调用使用了哪个账户。
+- 「运行与生态」提供权限、Agent、工具策略、外部 MCP、上下文压缩、附加目录和无进展提醒。标题旁的 `?` 说明执行权限。运行记录默认折叠。
 - 保存会立即刷新 DSH 模型目录，在会话模型选择器中选择 `codebuddy/<模型ID>`。取消启用的模型即使仍被旧会话选中，也不会继续调用。
 - 默认模型用于未显式指定模型的调用（如 `codebuddy_ask`）；不会覆盖会话中明确选择的模型。`default` 特指 CLI 自己的默认模型。
 - **候选模型**可多选，编号表示选择顺序；取消后重新选择会排到末尾，悬停标题可查看说明。ACP 主任务因明确的 HTTP 429 中断时，按顺序尝试启用的候选模型，每个模型最多一次，跳过当前模型。默认不选，遇到错误直接结束；候选耗尽也报错结束。切换只影响本次任务，不更改默认模型、会话所选模型或账户。独立委派和标题/压缩等后台 print 调用不使用此设置。
 - Provider 固定通过 ACP stdio 原生执行：设置页不再提供执行模式开关。可单独勾选 `--dangerously-skip-permissions`；无论是否勾选，ACP 原生工具都会绕过 DSH 沙箱和逐项确认，仅用于可信任务。
 - `dontAsk` / `plan` / `acceptEdits` 对独立委派及未启用权限跳过的 ACP CLI 生效。
-- 设置持久化在 `${DSH_HOME}/plugins/dsh-codebuddy-link/settings.json`（默认 `~/.dsh/...`）。面板只保存非敏感的模型和委派设置，不保存凭据。若文件损坏、包含未知键或配置无效，插件保留原文件，禁用模型调用与独立委派，但保留面板和状态诊断；请备份并修复该文件或管理员配置后重启 DSH。不会静默改用默认权限执行，也不允许从面板覆盖损坏文件。
+- 设置持久化在 `${DSH_HOME}/plugins/dsh-codebuddy-link/settings.json`（默认 `~/.dsh/...`）。设置包含附加目录等主机路径，凭据另存。若文件损坏、包含未知键或配置无效，插件保留原文件，停用模型调用、独立委派和旁路问答，保留面板和状态诊断。请备份并修复该文件或管理员配置后重启 DSH。
 
 ### 共享积分（实验性，只读）
 
@@ -96,7 +97,7 @@ GitHub 安装或 Actions 不会读取你的 CodeBuddy 凭据；模型请求只�
 
 ## 配置
 
-Cordis 插件名为 `dsh-codebuddy-link`。优先级为 **面板已保存设置 > 插件 config > 环境变量 > 默认值**。面板可调整模型、权限模式、权限跳过、思考强度和无进展提醒时长。账户管理另行持久化。委派 tools、并发、排队超时和 CLI 路径等由管理员配置或默认值控制。
+Cordis 插件名为 `dsh-codebuddy-link`。优先级为 **面板已保存设置 > 插件 config > 环境变量 > 默认值**。账户管理另行持久化。委派 tools、并发、排队超时和 CLI 路径等由管理员配置或默认值控制。
 
 | config | 环境变量 | 默认值 / 说明 |
 | --- | --- | --- |
@@ -119,6 +120,19 @@ Cordis 插件名为 `dsh-codebuddy-link`。优先级为 **面板已保存设置 
 | `askTool` | `DSH_CODEBUDDY_ASK_TOOL` | `true`，注册独立委派工具 |
 | `tools` | `DSH_CODEBUDDY_TOOLS` | 空字符串，禁用 CLI 内置工具；**仅影响 `codebuddy_ask`** |
 | `permissionMode` | `DSH_CODEBUDDY_MODE` | `dontAsk`；可选 `plan` / `acceptEdits`；影响 `codebuddy_ask` 和未启用权限跳过的 ACP provider |
+| `sideEnabled` | — | `true`，允许使用 `ask` 和 `explain` 命令，与 `askTool` 分开控制 |
+| `sideModel` | — | 空字符串跟随插件默认模型，也可指定已启用的模型 ID |
+| `sideEffort` | — | 空字符串跟随默认推理强度，`auto` 让 CLI 自行决定 |
+| `showHeaderBadge` | — | `false`，在支持该扩展的 DSH 会话标题栏显示授权概况 |
+| `progressMode` | — | `expanded`，也可选 `collapsed` 或 `hidden` |
+| `followProgress` | — | `true`，自动滚动到最新的实时输出 |
+| `agent` | — | 空字符串。对应 `--agent`，最多 64 个字符，以英文字母或数字开头，允许点、下划线和连字符 |
+| `toolMode` | — | 空字符串。对应 `--tool-mode`，可选 `cli`、`ptc`、`minimal`、`create` |
+| `strictMcp` | — | `false`。开启后传入 `--strict-mcp-config`，忽略默认外部 MCP 配置 |
+| `autoCompact` | — | 空字符串。对应 `--autocompact`，可填 `"auto"` 或 `"100000"` 至 `"1000000"` 的整数字符串 |
+| `addDirs` | — | 空数组。对应 `--add-dir`，最多 16 个主机绝对路径，面板每行一个 |
+
+最后五项仅用于新的 ACP 主任务。默认不传这些参数。参数依据 CodeBuddy CLI 2.185.0 的帮助核对，使用前请确认本机版本支持。**附加目录会扩大主任务可访问的工作区范围**，影响该插件下所有账户。名称对应的 Agent 及目录需在运行 CLI 的主机上可用。
 
 示例（放入对应 Cordis 插件条目）：
 
@@ -148,13 +162,26 @@ Cordis 插件名为 `dsh-codebuddy-link`。优先级为 **面板已保存设置 
 
 设置页运行记录仅存在进程内存，按调用入队顺序只保留最近 5 条记录（不限状态），重启清空；面板在“保存设置”下方显示，新调用在前。旧记录移出历史不会取消调用或改变队列调度。仅保留白名单元数据，不记录提示词、回复、工作目录、原始 CLI 事件、凭据或原始错误文本。模型标识限制长度/字符并拒绝 URL、绝对路径及遍历片段；这不是能识别伪装成合法模型 ID 的任意秘密的检测器。原有 `/codebuddy status` 仍展示管理员配置（含 CLI/工作目录），分享时请自行检查。
 
+## 旁路提问与通俗解释
+
+在 DSH 会话输入框中直接运行以下任意一行，当前会话的模型保持不变。
+
+```text
+/codebuddy ask HTTP 429 一般是什么原因？
+/codebuddy explain 请求已进入队列，等待账户释放并发槽位。
+```
+
+两条命令通过 stdin 发送本次输入，不附带 DSH 对话历史。它们与主任务共用账户调度和队列，运行记录标为 `ask`。插件在临时目录启动 `--print`，关闭内置工具、外部 MCP 和 CLI 会话持久化，权限固定为 `dontAsk`。CLI 仍会继承用户级配置与环境，临时目录不提供系统沙箱。
+
+插件对整个 `/codebuddy` 命令设置 `recordInput: false`。**DSH 会记录命令结果，回答可能复述输入，请勿粘贴密钥或隐私数据。** 旁路选项只控制上述两条命令，独立委派工具 `codebuddy_ask` 仍使用原有配置。
+
 ## 工作方式与权限边界
 
-每次调用启动一个新的 CLI 进程，通过 stdin 发送完整、有序的 DSH 对话；不使用 `--resume`，不持久化 CLI session。DSH 历史包含先前工具调用和结果，思考块不回传。这样重试、分叉和压缩后的对话不会与另一套 CLI 会话历史错位。
+每次主模型调用启动一个新的 CLI 进程，通过 stdin 发送完整、有序的 DSH 对话，不使用 `--resume`，不持久化 CLI session。DSH 历史包含先前工具调用和结果，思考块不回传。这样重试、分叉和压缩后的对话不会与另一套 CLI 会话历史错位。
 
 ### ACP 原生执行（provider 固定模式）
 
-支持聊天扩展的 DSH 版本会在 CodeBuddy 输出进度时自动展开「CodeBuddy 思考」。等待工具结果期间可以继续查看，也可以手动收起。最终回答提交后，实时预览退出，已保存的思考可从 DSH 原有的工作步骤中回看。旧版 DSH 继续使用原有的思考行。
+支持聊天扩展的 DSH 版本默认展开「CodeBuddy 思考」。可改为默认折叠或隐藏插件预览，从下次主任务开始生效。开启自动跟随时，向上滚动会暂停跟随，回到底部后恢复。最终回答提交后，实时预览退出。上述设置均保留 DSH 原有工作步骤及最终回答。
 
 Provider 主调用不需要任何开关，始终通过 ACP stdio 原生执行。如需进一步跳过 CLI 权限检查，在设置页勾选危险开关并保存，或配置：
 
