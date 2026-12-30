@@ -1,6 +1,14 @@
 export declare const CODEBUDDY_EFFORTS: readonly ["auto", "minimal", "low", "medium", "high", "xhigh", "max", "ultracode"];
 export type CodeBuddyEffort = typeof CODEBUDDY_EFFORTS[number];
 export declare function isCodeBuddyEffort(value: unknown): value is CodeBuddyEffort;
+export interface ModelReasoning {
+    supportedEfforts: string[];
+    defaultEffort?: string;
+    canDisableThinking?: boolean;
+}
+/** Keep only explicit model levels. CLI defaults and workflow modes are not levels. */
+export declare function parseModelReasoning(value: unknown): ModelReasoning | undefined;
+export declare function isCatalogModelId(id: unknown): id is string;
 export interface AcpOptions {
     agent: string;
     addDirs: string[];
@@ -33,6 +41,8 @@ export interface PluginConfig extends AcpOptions {
     contextWindow: number;
     /** Per-model context windows (models.dev) persisted by model discovery. */
     modelContext: Record<string, number>;
+    /** Explicit reasoning levels from the selected official CLI catalog. */
+    modelReasoning: Record<string, ModelReasoning>;
     maxPromptChars: number;
     askTool: boolean;
     sideEnabled: boolean;

@@ -1,5 +1,5 @@
 import { LlmAdapter, type GenerateOptions, type LlmModelInfo, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm';
-import { type PluginConfig } from './config.ts';
+import type { PluginConfig } from './config.ts';
 import { CallRuntime } from './runtime.ts';
 import { runCodeBuddy } from './runner.ts';
 export type Runner = typeof runCodeBuddy;

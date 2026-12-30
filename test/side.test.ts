@@ -44,7 +44,8 @@ function fixture(t: TestContext, entry: Record<string, unknown> = {}, corrupt = 
     }
     accounts = new AccountStore()
     apply(ctx as unknown as Context, { workspaceRoot: home, codebuddyBin: './cli.mjs', timeoutMs: 5000,
-      defaultModel: 'main', models: ['other'], reasoningEffort: 'high', ...entry })
+      defaultModel: 'main', models: ['other'], reasoningEffort: 'high',
+      modelReasoning: { main:{supportedEfforts:['high']}, other:{supportedEfforts:['low']} }, ...entry })
   } finally {
     if (previous === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previous
@@ -90,6 +91,16 @@ test('registered ask command keeps input off argv and shares account and runtime
   assert.equal(runs[0]?.source, 'ask')
   assert.equal(runs[0]?.accountId, account.id)
   assert.doesNotMatch(JSON.stringify(runs), /PRIVATE-|draft|codebuddy-side-/)
+})
+
+test('side requests drop incompatible global and stale side defaults after switching models', async t => {
+  for (const sideEffort of ['', 'high', 'ultracode', 'low']) {
+    const f = fixture(t, {sideModel:'other', sideEffort})
+    const row = JSON.parse((await f.invoke('ask question')).text!)
+    assert.equal(flag(row.args, '--model'), 'other')
+    if (sideEffort === 'low') assert.equal(flag(row.args, '--effort'), 'low')
+    else assert.ok(!row.args.includes('--effort'))
+  }
 })
 
 test('explain treats text as data and uses side overrides independently of codebuddy_ask', async t => {
@@ -157,7 +168,8 @@ test('side reads live settings and hides account exceptions while cleaning up it
 
 test('cancelling a side request in the shared provider queue releases its private directory', async t => {
   const { home } = fixture(t)
-  const store = new SettingsStore({ maxConcurrency: 1, sideEffort: 'low', codebuddyBin: join(home, 'cli.mjs') }, join(home, 'settings.json'))
+  const store = new SettingsStore({ maxConcurrency: 1, sideModel:'other', models:['other'], modelReasoning:{other:{supportedEfforts:['low']}},
+    sideEffort: 'low', codebuddyBin: join(home, 'cli.mjs') }, join(home, 'settings.json'))
   let admitted!: (request: CodeBuddyRequest) => void
   const waiting = new Promise<CodeBuddyRequest>(done => { admitted = done })
   const runtime = new CallRuntime(store.config, {

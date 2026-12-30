@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { SettingsStore } from './settings.ts';
+import type { DiscoveredModel } from './models.ts';
 import type { AccountService } from './account-service.ts';
 export interface AccountStatus {
     status: 'ok' | 'unavailable' | 'auth-required' | 'error';
@@ -28,10 +29,6 @@ export interface AuthService {
     cancelAll(): void;
 }
 export declare function registerSettingsRoutes(server: WebServerLike, store: SettingsStore, notify: () => void, refreshAccount?: () => Promise<AccountStatus>, auth?: AuthService, refreshModels?: () => Promise<{
-    models: {
-        id: string;
-        name: string;
-        contextWindow?: number;
-    }[];
+    models: DiscoveredModel[];
     message?: string;
 }>, readRuns?: () => unknown[], accounts?: AccountService): () => void;

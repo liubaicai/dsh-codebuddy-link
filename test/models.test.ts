@@ -88,6 +88,25 @@ test('only authoritative CLI membership plus definitions is projected and dedupl
   assert.deepEqual(parseModelConfiguration({ ...configuration, models: [{ id: 'fixture-model', hidden: true }] }), [])
   assert.deepEqual(parseModelConfiguration({ ...configuration, models: Array(1001).fill(configuration.models[0]) }), [])
 })
+test('official reasoning metadata keeps only explicit supported levels and a matching default', () => {
+  const reasoning = {supportedEfforts:['low', 'auto', null, 'HIGH', 'high', 'ultracode', 'high', 'PRIVATE'], defaultEffort:'high', canDisableThinking:false, extra:'PRIVATE'}
+  const models = [
+    {id:'known', reasoning},
+    {id:'single', reasoning:{supportedEfforts:['high'], defaultEffort:'max', canDisableThinking:'yes'}},
+    {id:'implicit', reasoning:{effort:'medium', defaultEffort:'high'}},
+    {id:'unsupported', supportsReasoning:false, reasoning},
+    {id:'empty', reasoning:{supportedEfforts:['auto','ultracode']}},
+    {id:'malformed', reasoning:{supportedEfforts:'high'}},
+    ...['__proto__','prototype','constructor','toString','default'].map(id => ({id, reasoning})),
+  ]
+  const catalog = parseModelConfiguration({models, agents:[{name:'cli',models:models.map(m => m.id)}]})
+  assert.deepEqual(catalog, [
+    {id:'known', name:'known', reasoning:{supportedEfforts:['low','high'], defaultEffort:'high', canDisableThinking:false}},
+    {id:'single', name:'single', reasoning:{supportedEfforts:['high']}},
+    ...['implicit','unsupported','empty','malformed'].map(id => ({id,name:id})),
+  ])
+})
+
 test('discovery shares request ID boundaries and never admits provider paths or trailing controls', () => {
   const accepted = [128, 129, 256].map(length => 'm'.repeat(length))
   const rejected = ['m'.repeat(257), 'provider/model', 'https://host/model', '/tmp/model', '../model', 'C:\\model', 'C:model', 'bad\n', 'bad\r', 'bad\t', 'bad\0']

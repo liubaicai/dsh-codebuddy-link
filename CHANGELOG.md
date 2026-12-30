@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+- Show the reasoning levels declared by CodeBuddy for each model in the session picker and the default and side command settings. Cache the catalog across restarts and use common levels for shared models in account pools.
+- Use CLI defaults when a model has no declared levels or cannot use an inherited setting. Reject unsupported explicit overrides. Remove `ultracode` from the model effort choices.
+- Check browser authorization automatically every two seconds after opening the login link. Refresh accounts and models on success and stop checking on cancellation, expiry or panel close.
+
 ## 0.5.0
 
 - Group accounts, searchable models, interface preferences and runtime options on one settings page. Save only edited fields and allow discarding unsaved changes.

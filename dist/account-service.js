@@ -2,6 +2,20 @@ import { AccountStore } from "./accounts.js";
 import { AccountScheduler } from "./account-scheduler.js";
 import { createAccountRefresher } from "./credits.js";
 import { createModelDiscoverer } from "./models.js";
+// A pooled request can land on any account advertising this model. Keep only
+// levels that all those accounts explicitly declare, without changing their own catalogs.
+function commonReasoning(a, b) {
+    if (!a || !b)
+        return;
+    const supportedEfforts = a.supportedEfforts.filter(id => b.supportedEfforts.includes(id));
+    if (!supportedEfforts.length)
+        return;
+    return {
+        supportedEfforts,
+        ...(a.defaultEffort && a.defaultEffort === b.defaultEffort ? { defaultEffort: a.defaultEffort } : {}),
+        ...(a.canDisableThinking !== undefined && a.canDisableThinking === b.canDisableThinking ? { canDisableThinking: a.canDisableThinking } : {}),
+    };
+}
 /** Per-identity diagnostics only; never caches credentials or mistakes catalog entries for entitlements. */
 export class AccountService {
     scheduler;
@@ -83,7 +97,16 @@ export class AccountService {
         const rows = this.store.list().filter(row => row.enabled && row.authState === 'ready'
             && (selection.mode !== 'fixed' || row.id === selection.selectedAccountId));
         await Promise.all(rows.map(row => this.query(row.id, true)));
-        return { models: [...new Map(rows.flatMap(row => this.catalogs.get(row.id)?.models ?? []).map(model => [model.id, model])).values()] };
+        const merged = new Map();
+        for (const row of rows) {
+            for (const model of this.catalogs.get(row.id)?.models ?? []) {
+                const previous = merged.get(model.id);
+                const { reasoning, ...metadata } = model;
+                const shared = previous ? commonReasoning(previous.reasoning, reasoning) : reasoning;
+                merged.set(model.id, shared ? { ...metadata, reasoning: shared } : metadata);
+            }
+        }
+        return { models: [...merged.values()] };
     }
     query(id, models) {
         const revision = this.store.revision, key = `${revision}:${id}:${models}`;

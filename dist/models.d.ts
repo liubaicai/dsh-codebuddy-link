@@ -1,7 +1,9 @@
+import { type ModelReasoning } from './config.ts';
 export interface DiscoveredModel {
     id: string;
     name: string;
     contextWindow?: number;
+    reasoning?: ModelReasoning;
 }
 /**
  * Offline snapshot of models.dev limit.context values for official CLI model ids
@@ -30,7 +32,7 @@ export interface ModelDiscovererOptions {
     packageFallback?: boolean;
     timeoutMs?: number;
 }
-/** Projects only known CLI model ids/names; never returns URLs, API keys or arbitrary metadata. */
+/** Project only CLI model ids, names and allowlisted reasoning metadata. */
 export declare function parseModelConfiguration(value: unknown): DiscoveredModel[];
 /**
  * Protocol evidence: official CLI 2.177.1 dist/codebuddy.js CloudProductProvider

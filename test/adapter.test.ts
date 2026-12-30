@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { CodeBuddyAdapter, CODEBUDDY_EFFORTS, type Runner } from '../src/adapter.ts'
+import { CodeBuddyAdapter, type Runner } from '../src/adapter.ts'
 import { resolveConfig } from '../src/config.ts'
 import { CallRuntime } from '../src/runtime.ts'
 import { runCodeBuddy } from '../src/runner.ts'
@@ -336,21 +336,32 @@ test('saved plugin credential flows to the runner as an auth token override', as
   assert.deepEqual(seen, ['tok', undefined, undefined])
 })
 
-test('resolveModel exposes 思考等级 efforts and stream forwards only valid effort', async () => {  const cfg = providerConfig({models:['hy3']})
-  const resolved = await new CodeBuddyAdapter(cfg, async function* () { yield {type:'result',text:''} }).resolveModel('codebuddy','hy3')
-  assert.deepEqual(resolved.reasoning?.efforts.map(e => e.id), [...CODEBUDDY_EFFORTS])
-  assert.equal(new Set(resolved.reasoning!.efforts.map(e => e.name)).size, CODEBUDDY_EFFORTS.length)
+test('resolveModel offers only declared levels and stream validates each selected model', async () => {
+  const cfg = providerConfig({models:['hy3','other','unknown'], modelReasoning:{
+    hy3:{supportedEfforts:['high','max'], defaultEffort:'high'}, other:{supportedEfforts:['low']},
+  }})
   const seen: Array<string | undefined> = []
   const runner: Runner = async function* (request) { seen.push(request.effort); yield {type:'result',text:'ok'} }
   const adapter = new CodeBuddyAdapter(cfg, runner)
+  const choices = async (model: string) => (await adapter.resolveModel('codebuddy',model)).reasoning!.efforts
+  assert.deepEqual((await choices('hy3')).map(e => e.id), ['auto','high','max'])
+  assert.match((await choices('hy3'))[0]!.name, /high/)
+  assert.deepEqual((await choices('other')).map(e => e.id), ['auto','low'])
+  for (const id of ['unknown','default','constructor']) assert.deepEqual((await choices(id)).map(e => e.id), ['auto'])
   await collect(adapter.stream({...options, model:'hy3', reasoningEffort: 'high' as ReasoningEffortId}))
-  const invalid = await collect(adapter.stream({...options, model:'hy3', reasoningEffort: 'mega' as unknown as ReasoningEffortId}))
-  assert.ok(invalid.some(event => event.type === 'finish' && event.reason.kind === 'error'))
+  for (const [model, level] of [['hy3','mega'],['hy3','medium'],['hy3','ultracode'],['unknown','high']] as const) {
+    const invalid = await collect(adapter.stream({...options, model, reasoningEffort: level as ReasoningEffortId}))
+    assert.ok(invalid.some(event => event.type === 'finish' && event.reason.kind === 'error'))
+  }
   await collect(adapter.stream({...options, model:'hy3'}))
   cfg.reasoningEffort = 'max'
   await collect(adapter.stream({...options, model:'hy3'}))
   await collect(adapter.stream({...options, model:'hy3', reasoningEffort: 'auto' as ReasoningEffortId}))
-  assert.deepEqual(seen, ['high', undefined, 'max', undefined])
+  await collect(adapter.stream({...options, model:'other'}))
+  cfg.modelReasoning = {}
+  assert.deepEqual((await choices('hy3')).map(e => e.id), ['auto'])
+  await collect(adapter.stream({...options, model:'hy3'}))
+  assert.deepEqual(seen, ['high', undefined, 'max', undefined, undefined, undefined])
 })
 
 test('resolveModel reports per-model context windows with config fallback', async () => {

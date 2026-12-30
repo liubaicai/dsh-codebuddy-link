@@ -108,9 +108,11 @@ interface RunSnapshot {
   totalCostUsd?: number;
   failure?: 'timeout' | 'queue-timeout' | 'aborted' | 'error';
 }
+type ModelReasoning = Record<string, {supportedEfforts:string[]; defaultEffort?:string}>;
 interface Status {
   settingsError: boolean;
   modelMessage: string;
+  modelReasoning: ModelReasoning;
   runs: RunSnapshot[];
   config: Config;
   account: Account;
@@ -123,10 +125,41 @@ type AuthAction = 'start' | 'poll' | 'cancel';
 type AccountAction = 'account/update' | 'account/remove' | 'account/select' | 'account/refresh';
 const modes: PermissionMode[] = ['dontAsk', 'plan', 'acceptEdits'];
 // The classic-script entry cannot import server modules.
-const efforts = ['auto', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'];
+const modelEfforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+// Older servers and run history may still carry the workflow mode.
+const efforts = ['auto', ...modelEfforts, 'ultracode'];
 const bounded = (value: unknown, min: number, max: number): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === 'string');
+
+function parseModelReasoning(value: unknown): ModelReasoning {
+  const result: ModelReasoning = Object.create(null);
+  if (!isRecord(value)) return result;
+  for (const [id, entry] of Object.entries(value)) {
+    if (!isRequestModelIdentifier(id) || !isRecord(entry) || !strings(entry.supportedEfforts)) continue;
+    const supportedEfforts = [...new Set(entry.supportedEfforts.filter(level => modelEfforts.includes(level)))];
+    const defaultEffort = typeof entry.defaultEffort === 'string' && supportedEfforts.includes(entry.defaultEffort) ? entry.defaultEffort : undefined;
+    result[id] = {supportedEfforts, defaultEffort};
+  }
+  return result;
+}
+
+// With a baseline, only normalize edited fields. Never write back stale values on an unrelated save.
+function compatibleEfforts(config: Config, capabilities: ModelReasoning, baseline?: Config): Config {
+  const valid = (model:string, level:string) => level === 'auto' || capabilities[model]?.supportedEfforts.includes(level);
+  const sideModel = config.sideModel || config.defaultModel;
+  const keepMain = baseline?.defaultModel === config.defaultModel && baseline.reasoningEffort === config.reasoningEffort;
+  const keepSide = baseline && (baseline.sideModel || baseline.defaultModel) === sideModel && baseline.sideEffort === config.sideEffort;
+  const reasoningEffort = keepMain || valid(config.defaultModel, config.reasoningEffort) ? config.reasoningEffort : 'auto';
+  const sideEffort = keepSide || !config.sideEffort || valid(sideModel, config.sideEffort) ? config.sideEffort : 'auto';
+  return reasoningEffort === config.reasoningEffort && sideEffort === config.sideEffort ? config : {...config, reasoningEffort, sideEffort};
+}
+
+function effortOptions(model?: ModelReasoning[string]): unknown[] {
+  const label = model?.defaultEffort ? `auto（官方默认 ${model.defaultEffort}）` : model?.supportedEfforts.length ? 'auto' : 'auto（未声明可调档位）';
+  return [h('option', {key:'auto', value:'auto'}, label),
+    ...(model?.supportedEfforts ?? []).map(id => h('option', {key:id, value:id}, id))];
+}
 
 function parseAccount(value: unknown): Account {
   if (!isRecord(value) || !['ok', 'unavailable', 'auth-required', 'error'].includes(String(value.status))) throw new Error('服务端状态格式无效');
@@ -221,7 +254,7 @@ function parseStatus(value: unknown): Status {
   if (typeof reasoningEffort !== 'string' || !efforts.includes(reasoningEffort) || !bounded(maxConcurrency, 1, 16)
     || !bounded(queueTimeoutMs, 1, 2147483647) || !bounded(stallWarnMs, 0, 2147483647)) throw new Error('服务端状态格式无效');
   return { settingsError: typeof value.settingsError === 'string' && value.settingsError.length > 0,
-    modelMessage: parseModelMessage(value.modelMessage),
+    modelMessage: parseModelMessage(value.modelMessage), modelReasoning: parseModelReasoning(c.modelReasoning),
     config: { ...parseEnhancements(c), enabled:c.enabled, permissionMode:c.permissionMode, models:c.models, hiddenModels:c.hiddenModels,
     defaultModel:c.defaultModel, fallbackModels, tools:c.tools, dangerouslySkipPermissions, reasoningEffort, maxConcurrency, queueTimeoutMs, stallWarnMs },
     account: parseAccount(value.account), accountPool: parsePool(value.accountPool),
@@ -432,6 +465,9 @@ function renderRun(run: RunSnapshot): unknown {
 function SettingsPanel(): unknown {
   const [status, storeStatus] = useState<Status | null>(null);
   const [draft, setDraft] = useState<Config | null>(null);
+  const levels = draft && status ? compatibleEfforts(draft, status.modelReasoning) : null;
+  const sideCapabilities = draft && status ? status.modelReasoning[draft.sideModel || draft.defaultModel] : undefined;
+  const inheritedEffort = draft && sideCapabilities?.supportedEfforts.includes(draft.reasoningEffort) ? draft.reasoningEffort : 'auto';
   const [filter, setFilter] = useState('');
   const [editingDirs, setEditingDirs] = useState(false);
   const baseline = useRef<Config|null>(null);
@@ -451,11 +487,12 @@ function SettingsPanel(): unknown {
   const sequence = useRef(0);
   const pending = useRef(false);
   const [authFlow, setAuthFlow] = useState<AuthFlow | null>(null);
-  const [authBusy, setAuthBusy] = useState(false);
+  const [authBusy, setAuthBusy] = useState<boolean | 'checking'>(false);
   const [authError, setAuthError] = useState('');
   const [authNotice, setAuthNotice] = useState('');
-  const authPending = useRef(false);
+  const authPending = useRef<AuthAction | null>(null);
   const authExpires = useRef(0);
+  const autoCheck = useRef<(() => void) | null>(null);
   const loginLink = useRef<{focus():void}|null>(null);
   const authSequence = useRef(0);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -472,18 +509,25 @@ function SettingsPanel(): unknown {
   function setStatus(result: Status): void {
     settingsError.current = result.settingsError;
     baseline.current ??= result.config;
+    // A catalog refresh may invalidate an unsaved selection. Keep unrelated edits.
+    const saved = baseline.current;
+    setDraft(previous => previous && previous !== saved ? compatibleEfforts(previous, result.modelReasoning, saved) : previous);
     for (const notify of badgeListeners) notify(result);
     storeStatus(result);
   }
 
-  // Polls are read-only and leave controls enabled. An explicit operation reserves
-  // its lock immediately, invalidates the poll, then waits for it to settle.
+  function finishLogin(message: string): void {
+    autoCheck.current = null;
+    authExpires.current = 0;
+    setAuthFlow(null); setAuthError(''); setAuthNotice(message);
+  }
+
   function pollStatus(): void {
     if (active.current && authExpires.current && !authPending.current && Date.now() >= authExpires.current) {
-      authExpires.current = 0;
-      setAuthFlow(null); setAuthError(''); setAuthNotice('登录链接已过期，请重新添加账户或重新授权。');
+      finishLogin('登录链接已过期，请重新添加账户或重新授权。');
     }
     if (!active.current || polling.current || pending.current || authPending.current) return;
+    if (autoCheck.current) return autoCheck.current();
     const ticket = ++sequence.current;
     const work = request('status').then(result => {
       if (!active.current || ticket !== sequence.current) return;
@@ -506,14 +550,26 @@ function SettingsPanel(): unknown {
     if (current()) setStatus(models);
   }
 
+  const waitingForLogin = '请在浏览器中完成授权，正在自动检查登录结果…';
+  function watchLogin(): void {
+    if (!authFlow?.verificationUri || !authExpires.current || autoCheck.current || authPending.current === 'cancel') return;
+    autoCheck.current = () => void authenticate('poll');
+    setAuthError(''); setAuthNotice(waitingForLogin);
+  }
+
   async function authenticate(action: AuthAction, accountId?: string): Promise<void> {
-    if (!active.current || authPending.current || pending.current || !status) return;
+    if (!active.current || pending.current || !status) return;
+    // Cancellation supersedes an outstanding check. Its late reply loses its ticket.
+    if (authPending.current && !(action === 'cancel' && authPending.current === 'poll' && autoCheck.current)) return;
     if (action === 'start' && authFlow) return;
-    if ((action === 'poll' || action === 'cancel') && !authFlow) return;
-    authPending.current = true;
+    if (action !== 'start' && (!authFlow || !authExpires.current)) return;
+    if (action === 'cancel') autoCheck.current = null;
+    authPending.current = action;
     const ticket = ++authSequence.current;
     ++sequence.current;
-    setAuthBusy(true); setAuthError(''); setAuthNotice('');
+    const automatic = action === 'poll' && !!autoCheck.current;
+    setAuthBusy(automatic ? 'checking' : true);
+    if (!automatic) { setAuthError(''); setAuthNotice(''); }
     const current = () => active.current && ticket === authSequence.current;
     try {
       if (polling.current) await polling.current;
@@ -525,24 +581,28 @@ function SettingsPanel(): unknown {
         const flow = result as unknown as AuthFlow;
         authExpires.current = Date.now() + flow.expiresIn * 1000;
         setAuthFlow(flow);
-        setAuthNotice('在官方页面授权后，检查登录结果。');
+        setAuthNotice(flow.verificationUri ? '点击“打开浏览器登录”前往官方页面授权，插件会自动检查登录结果。' : '');
       } else if (action === 'cancel') {
-        authExpires.current = 0;
-        setAuthFlow(null); setAuthNotice('登录已取消，已有账户保持不变。');
+        finishLogin('登录已取消，已有账户保持不变。');
       } else if (result.status === 'pending') {
-        setAuthNotice('尚未完成登录，请授权后再次检查。');
+        setAuthError('');
+        setAuthNotice(autoCheck.current ? waitingForLogin : '尚未完成登录，请授权后再次检查。');
       } else {
-        authExpires.current = 0;
-        setAuthFlow(null); setAuthNotice('登录信息已更新。');
+        finishLogin('登录信息已更新。');
+        setAuthBusy(true);
         // Auth never replaces the user's unsaved model draft.
         try { await refreshAccount(current); }
         catch { if (current()) setAuthError('登录操作已完成，但状态刷新失败，请手动刷新账户。'); }
       }
     } catch (cause) {
-      if (current()) setAuthError(cause instanceof Error ? cause.message.slice(0, 300) : '登录请求失败，请重试');
+      if (current()) {
+        if (autoCheck.current) setAuthNotice('暂时无法检查登录结果，将自动重试。');
+        else if (action === 'cancel') setAuthError('取消登录失败，请再次点击“取消登录”。');
+        else setAuthError(cause instanceof Error ? cause.message.slice(0, 300) : '登录请求失败，请重试');
+      }
     } finally {
       if (ticket === authSequence.current) {
-        authPending.current = false;
+        authPending.current = null;
         if (active.current) setAuthBusy(false);
       }
     }
@@ -594,7 +654,9 @@ function SettingsPanel(): unknown {
       if (!active.current || ticket !== sequence.current) return;
       const result = await request(action, body);
       if (!active.current || ticket !== sequence.current) return;
-      setStatus(result); setRenaming(null); setRemoving(null); setNotice('账户已更新');
+      const changedScope = action === 'account/select' || action === 'account/remove' || body.enabled !== undefined;
+      setStatus(result); setRenaming(null); setRemoving(null);
+      setNotice(changedScope ? '账户已更新，请点击“获取模型列表”刷新可用推理强度。' : '账户已更新');
     } catch (cause) {
       if (active.current && ticket === sequence.current) setError(cause instanceof Error ? cause.message : '请求失败，请重试');
     } finally {
@@ -607,7 +669,7 @@ function SettingsPanel(): unknown {
     setAuthBusy(false);
     void load('initial');
     const timer = setInterval(pollStatus, 2000);
-    return () => { clearInterval(timer); active.current = false; ++sequence.current; ++authSequence.current; pending.current = false; authPending.current = false; polling.current = null; };
+    return () => { clearInterval(timer); autoCheck.current = null; active.current = false; ++sequence.current; ++authSequence.current; pending.current = false; authPending.current = null; polling.current = null; };
   }, []);
 
   function help(key: string, label: string, description: string, trigger: string = '?'): unknown {
@@ -624,7 +686,13 @@ function SettingsPanel(): unknown {
         boxSizing:'border-box', padding:'10px 12px', border, borderRadius:'6px', background:'var(--dsw-alias-bg-overlay, var(--dsw-alias-bg-base))',
         color:foreground, fontSize:'12px', fontWeight:400, lineHeight:1.6}}, description) : null);
   }
-  const update = (patch: Partial<Config>) => { setDraft(previous => previous ? { ...previous, ...patch } : previous); setNotice(''); };
+  const update = (patch: Partial<Config>) => {
+    setDraft(previous => {
+      if (!previous || !status) return previous;
+      return compatibleEfforts({...previous, ...patch}, status.modelReasoning, previous);
+    });
+    setNotice('');
+  };
   const models = new Map<string, string>();
   for (const model of status?.catalogModels ?? []) models.set(model.id, model.name);
   for (const id of [...(draft?.models ?? []), ...(draft?.hiddenModels ?? []), ...(draft?.defaultModel ? [draft.defaultModel] : [])]) {
@@ -635,7 +703,8 @@ function SettingsPanel(): unknown {
   const validMode = !!draft && modes.includes(draft.permissionMode as PermissionMode);
   const validEffort = !!draft && efforts.includes(draft.reasoningEffort);
   const pool = status?.accountPool;
-  const locked = !!busy || authBusy;
+  const locked = !!busy || authBusy === true;
+  const requestLocked = locked || authBusy === 'checking';
   const accountLocked = locked || !!authFlow;
   const dirty = stallMinutes !== null || JSON.stringify(draft) !== JSON.stringify(baseline.current);
   useEffect(() => {
@@ -669,7 +738,7 @@ function SettingsPanel(): unknown {
     h('div', {className:'cb-split', style:{...box, paddingBlock:'10px', background:`linear-gradient(100deg, ${activeFill}, ${surface} 70%)`}},
       h('div', {style:row}, h('h2', {style:{margin:0, fontSize:'14px', fontWeight:700}}, icon('code'), 'CodeBuddy'), status ? statusBadge(status) : null),
       status ? h('span', {style:caption}, `ACP stdio  /  ${status.config.models.filter(id => !status.config.hiddenModels.includes(id)).length} 个模型已启用`) : null),
-    busy || authBusy ? h('progress', {'aria-label':busy || '登录操作中', style:{width:'100%', height:4, accentColor:accent}}) : null,
+    locked ? h('progress', {'aria-label':busy || '登录操作中', style:{width:'100%', height:4, accentColor:accent}}) : null,
     h('div', {role:'status', 'aria-live':'polite', style:{color:secondary, marginBottom:busy || notice ? '8px' : 0}}, busy ? `${busy}…` : notice),
     status?.settingsError ? h('div', {role:'alert', style:{marginBottom:'10px'}}, settingsErrorHelp) : null,
     error ? h('div', {role:'alert', style:{marginBottom:'10px'}}, error,
@@ -678,12 +747,12 @@ function SettingsPanel(): unknown {
       h('div', {style:head}, h('div', {style:row}, h('h3', null, '账户'), h('span', {style:badge}, `${readyAccounts.length}/${pool?.accounts.length ?? 0} 已授权并启用`)),
         h('div', {style:row}, h('button', {type:'button', disabled:accountLocked || !status, onClick:() => void load('refresh')}, icon('refresh'), '刷新账户'),
           h('button', {type:'button', style:primary, disabled:accountLocked || !status, onClick:() => void authenticate('start')}, icon('plus'), '添加账户'))),
-      h('div', {role:'status', 'aria-live':'polite', style:caption}, authBusy ? '登录操作中…' : authNotice),
+      h('div', {role:'status', 'aria-live':'polite', style:caption}, authBusy === true ? '登录操作中…' : authNotice),
       authError ? h('p', {role:'alert'}, authError) : null,
       authFlow ? h('div', {style:{...box, marginTop:8, background:activeFill}},
-        authFlow.verificationUri ? h('a', {ref:loginLink, href:authFlow.verificationUri, target:'_blank', rel:'noopener noreferrer', style:{margin:'0 0 8px'}}, '打开浏览器登录')
+        authFlow.verificationUri ? h('a', {ref:loginLink, href:authFlow.verificationUri, target:'_blank', rel:'noopener noreferrer', onClick:watchLogin, style:{margin:'0 0 8px'}}, '打开浏览器登录')
           : h('p', {role:'alert'}, '授权链接不安全，已禁止打开。请取消后重试。'),
-        h('div', {style:row}, h('button', {type:'button', disabled:locked, onClick:() => void authenticate('poll')}, '检查登录结果'),
+        h('div', {style:row}, h('button', {type:'button', disabled:requestLocked, onClick:() => void authenticate('poll')}, '检查登录结果'),
           h('button', {type:'button', disabled:locked, onClick:() => void authenticate('cancel')}, '取消登录'))) : null,
       h('div', {className:'cb-split', style:{marginBottom:10}},
         h('div', {role:'group', 'aria-label':'账户使用方式', style:segment},
@@ -725,7 +794,7 @@ function SettingsPanel(): unknown {
       h('div', {style:head}, h('div', {style:row}, icon('models'), h('h3', null, '启用模型'), h('span', {style:badge}, `${enabledModels.length}/${models.size}`)),
         h('div', {style:row}, h('input', {type:'search', 'aria-label':'筛选模型', placeholder:'按名称或 ID 筛选', style:{width:150}, value:filter,
           onChange:(e:{target:{value:string}}) => setFilter(e.target.value)}),
-          h('button', {type:'button', disabled:locked, onClick:() => void load('models')}, icon('refresh'), '获取模型列表'))),
+          h('button', {type:'button', disabled:requestLocked, onClick:() => void load('models')}, icon('refresh'), '获取模型列表'))),
       status?.modelMessage ? h('p', {role:'status', 'aria-label':'模型发现说明'}, status.modelMessage) : null,
       h('div', {role:'group', 'aria-label':'启用模型', style:{...row, gap:'6px', marginBottom:'14px', maxHeight:230, overflowY:'auto', padding:4}},
         !visibleModels.length ? h('span', {style:caption}, '没有匹配的模型') : null,
@@ -744,8 +813,8 @@ function SettingsPanel(): unknown {
           h('option', {value:'', disabled:true}, '请选择默认模型'),
           !validDefault && draft.defaultModel ? h('option', {value:draft.defaultModel, disabled:true}, `${draft.defaultModel}（已禁用，请重选）`) : null,
            ...enabledModels.map(id => h('option', {key:id, value:id}, models.get(id))))),
-        h('label', {style:field}, '默认推理强度', h('select', {value:draft.reasoningEffort, onChange:(event:{target:{value:string}}) => update({reasoningEffort:event.target.value})},
-          ...efforts.map(effort => h('option', {key:effort, value:effort}, effort))))),
+        h('label', {style:field}, '默认推理强度', h('select', {value:levels?.reasoningEffort, onChange:(event:{target:{value:string}}) => update({reasoningEffort:event.target.value})},
+          ...effortOptions(status?.modelReasoning[draft.defaultModel])))),
         h('div', {style:field}, h('span', {title:'执行模型遇到 429 时，按选择顺序尝试候选模型，使用同会话续接，不会跨进程重跑；未选择候选或候选耗尽则报错结束。'}, '候选模型'),
           h('div', {role:'group', 'aria-label':'候选模型', style:{...row, gap:'6px'}},
             ...[...draft.fallbackModels, ...enabledModels.filter(id => id !== 'default' && !draft.fallbackModels.includes(id))].map(id => {
@@ -765,8 +834,8 @@ function SettingsPanel(): unknown {
           h('div', {className:'cb-grid'},
             h('label', {style:field}, '旁路模型', h('select', {value:draft.sideModel, onChange:(e:{target:{value:string}}) => update({sideModel:e.target.value})},
               h('option', {value:''}, '跟随默认模型'), ...enabledModels.map(id => h('option', {key:id, value:id}, models.get(id))))),
-            h('label', {style:field}, '旁路推理强度', h('select', {value:draft.sideEffort, onChange:(e:{target:{value:string}}) => update({sideEffort:e.target.value})},
-              h('option', {value:''}, '跟随默认推理强度'), ...efforts.map(id => h('option', {key:id, value:id}, id))))),
+            h('label', {style:field}, '旁路推理强度', h('select', {value:levels?.sideEffort, onChange:(e:{target:{value:string}}) => update({sideEffort:e.target.value})},
+              h('option', {value:''}, `跟随默认推理强度（${inheritedEffort}）`), ...effortOptions(sideCapabilities)))),
           h('div', {className:'cb-grid', style:{...caption, marginTop:8}}, h('code', null, '/codebuddy ask <问题>'), h('code', null, '/codebuddy explain <文本>'))) : null,
         binary('会话标题栏徽标', '显示插件授权状态或账户池数量，打开会话或刷新设置时更新。', draft.showHeaderBadge, showHeaderBadge => update({showHeaderBadge})),
         option('实时思考区', '下次主任务开始时生效，只影响插件的实时预览。', choices('实时思考区', draft.progressMode,
@@ -819,7 +888,7 @@ function SettingsPanel(): unknown {
         h('div', {style:row}, dirty ? h('button', {type:'button', disabled:locked, onClick:() => {
           if (status) { baseline.current = status.config; setDraft(status.config); setStallMinutes(null); setEditingDirs(false); setNotice('已撤销更改'); setError(''); }
         }}, '撤销更改') : null,
-        h('button', {type:'button', style:primary, disabled:locked || !!status?.settingsError || !validDefault || !validMode || !validEffort || !validStall || !validExtras, onClick:() => void load('config', draft)}, '保存设置'))),
+        h('button', {type:'button', style:primary, disabled:requestLocked || !!status?.settingsError || !validDefault || !validMode || !validEffort || !validStall || !validExtras, onClick:() => void load('config', draft)}, '保存设置'))),
       !validDefault || !validMode || !validEffort ? h('p', {role:'alert'}, '请选择有效的权限模式、推理强度与已启用的默认模型。') : null) : null,
     h('details', {style:box, 'aria-label':'运行记录'},
       h('summary', {style:{cursor:'pointer', fontWeight:600}}, `运行记录（${status?.runs.length ?? 0}）`),

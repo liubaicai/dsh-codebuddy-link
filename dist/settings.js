@@ -6,7 +6,7 @@ import { resolveConfig } from "./config.js";
 const panelEditable = new Set(['permissionMode', 'models', 'hiddenModels', 'defaultModel', 'fallbackModels', 'reasoningEffort', 'dangerouslySkipPermissions', 'stallWarnMs',
     'agent', 'addDirs', 'autoCompact', 'toolMode', 'strictMcp', 'sideEnabled', 'sideModel', 'sideEffort', 'progressMode', 'followProgress', 'showHeaderBadge']);
 // Persistence/internal updates also retain legacy administrator settings and discovered metadata.
-const editable = new Set([...panelEditable, 'tools', 'modelContext', 'maxConcurrency', 'queueTimeoutMs']);
+const editable = new Set([...panelEditable, 'tools', 'modelContext', 'modelReasoning', 'maxConcurrency', 'queueTimeoutMs']);
 /** Keys written by older plugin versions. They are dropped on load so saved
  *  settings keep working after the setting was removed; never editable again. */
 const retired = new Set(['executionMode']);
@@ -66,6 +66,8 @@ export class SettingsStore {
             throw new Error('Enable at least one model');
         if (Object.hasOwn(saved, 'addDirs'))
             saved.addDirs = [...next.addDirs];
+        if (Object.hasOwn(saved, 'modelReasoning'))
+            saved.modelReasoning = next.modelReasoning;
         // Prune a previous selection when its model is hidden or removed, including full panel saves.
         if (merged.sideModel && !next.sideModel) {
             if (Object.hasOwn(updates, 'sideModel') && updates.sideModel !== this.config.sideModel)

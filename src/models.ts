@@ -1,6 +1,7 @@
 import { parseCredential } from './auth.ts'
 import { CODEBUDDY_COMPAT_USER_AGENT } from './compatibility.ts'
-import { isRequestModelIdentifier, isReturnedModelIdentifier } from './model-id.ts'
+import { isCatalogModelId, parseModelReasoning, type ModelReasoning } from './config.ts'
+import { isReturnedModelIdentifier } from './model-id.ts'
 
 const CN_ENDPOINT = 'https://www.codebuddy.cn/v3/config'
 const INTERNATIONAL_ENDPOINT = 'https://www.codebuddy.ai/v3/config'
@@ -9,7 +10,7 @@ const LIMIT = 4 * 1024 * 1024
 const MODELS_DEV_LIMIT = 32 * 1024 * 1024
 const MAX_MODELS = 1000
 type ObjectValue = Record<string, unknown>
-export interface DiscoveredModel { id: string; name: string; contextWindow?: number }
+export interface DiscoveredModel { id: string; name: string; contextWindow?: number; reasoning?: ModelReasoning }
 /**
  * Offline snapshot of models.dev limit.context values for official CLI model ids
  * (checked 2026-10-28). Used when models.dev cannot be reached so the context
@@ -68,7 +69,7 @@ function object(value: unknown): ObjectValue | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : undefined
 }
 
-/** Projects only known CLI model ids/names; never returns URLs, API keys or arbitrary metadata. */
+/** Project only CLI model ids, names and allowlisted reasoning metadata. */
 export function parseModelConfiguration(value: unknown): DiscoveredModel[] {
   const config = object(value)
   if (!config || !Array.isArray(config.models) || config.models.length > MAX_MODELS || !Array.isArray(config.agents) || config.agents.length > MAX_MODELS) return []
@@ -77,16 +78,17 @@ export function parseModelConfiguration(value: unknown): DiscoveredModel[] {
   const definitions = new Map<string, ObjectValue>()
   for (const value of config.models) {
     const model = object(value)
-    if (model && isRequestModelIdentifier(model.id) && !definitions.has(model.id)) definitions.set(model.id, model)
+    if (model && isCatalogModelId(model.id) && !definitions.has(model.id)) definitions.set(model.id, model)
   }
   const seen = new Set<string>(), result: DiscoveredModel[] = []
   for (const id of cli.models) {
-    if (!isRequestModelIdentifier(id) || seen.has(id)) continue
+    if (!isCatalogModelId(id) || seen.has(id)) continue
     seen.add(id)
     const model = definitions.get(id)
     if (!model || model.hidden === true || model.disabled === true) continue
     const name = typeof model.name === 'string' && model.name.trim() && model.name.length <= 256 && !/[\x00-\x1f\x7f]/.test(model.name) ? model.name : id
-    result.push({ id, name })
+    const reasoning = model.supportsReasoning === false ? undefined : parseModelReasoning(model.reasoning)
+    result.push({ id, name, ...(reasoning ? {reasoning} : {}) })
   }
   return result
 }

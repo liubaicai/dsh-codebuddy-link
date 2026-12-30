@@ -4,6 +4,25 @@ export const CODEBUDDY_EFFORTS = ['auto', 'minimal', 'low', 'medium', 'high', 'x
 export function isCodeBuddyEffort(value) {
     return typeof value === 'string' && CODEBUDDY_EFFORTS.includes(value);
 }
+/** Keep only explicit model levels. CLI defaults and workflow modes are not levels. */
+export function parseModelReasoning(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+        return;
+    const { supportedEfforts, defaultEffort, canDisableThinking } = value;
+    if (!Array.isArray(supportedEfforts))
+        return;
+    const levels = [...new Set(supportedEfforts.filter(id => isCodeBuddyEffort(id) && id !== 'auto' && id !== 'ultracode'))];
+    if (!levels.length)
+        return;
+    return {
+        supportedEfforts: levels,
+        ...(typeof defaultEffort === 'string' && levels.includes(defaultEffort) ? { defaultEffort } : {}),
+        ...(typeof canDisableThinking === 'boolean' ? { canDisableThinking } : {}),
+    };
+}
+export function isCatalogModelId(id) {
+    return isRequestModelIdentifier(id) && id !== 'default' && id !== 'prototype' && !Object.hasOwn(Object.prototype, id);
+}
 function settingBoolean(key, value, fallback) {
     if (value === undefined)
         return fallback;
@@ -107,6 +126,17 @@ export function resolveConfig(entry = {}, env = process.env) {
             throw new Error(`Invalid context window for ${id}`);
         modelContext[id] = size;
     }
+    const { modelReasoning: rawReasoning = {} } = entry;
+    if (!rawReasoning || typeof rawReasoning !== 'object' || Array.isArray(rawReasoning))
+        throw new Error('modelReasoning must be an object');
+    const modelReasoning = {};
+    for (const [id, metadata] of Object.entries(rawReasoning)) {
+        if (!isCatalogModelId(id))
+            throw new Error('Invalid modelReasoning id');
+        const reasoning = parseModelReasoning(metadata);
+        if (reasoning)
+            modelReasoning[id] = reasoning;
+    }
     return {
         enabled: bool('enabled', 'DSH_CODEBUDDY_ENABLED', true),
         codebuddyBin: string('codebuddyBin', 'DSH_CODEBUDDY_BIN'),
@@ -122,7 +152,7 @@ export function resolveConfig(entry = {}, env = process.env) {
         queueTimeoutMs: boundedInteger('queueTimeoutMs', 'DSH_CODEBUDDY_QUEUE_TIMEOUT_MS', 600000, 1, 2147483647),
         stallWarnMs: boundedInteger('stallWarnMs', 'DSH_CODEBUDDY_STALL_WARN_MS', 600000, 0, 2147483647),
         contextWindow: number('contextWindow', 'DSH_CODEBUDDY_CONTEXT_WINDOW', 128000),
-        modelContext,
+        modelContext, modelReasoning,
         maxPromptChars: number('maxPromptChars', 'DSH_CODEBUDDY_MAX_PROMPT_CHARS', 1000000),
         askTool: bool('askTool', 'DSH_CODEBUDDY_ASK_TOOL', true),
         sideEnabled: settingBoolean('sideEnabled', entry.sideEnabled, true),

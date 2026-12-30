@@ -1,6 +1,6 @@
 import { AccountStore, type AccountConfiguration } from './accounts.ts';
 import { AccountScheduler, type AccountLease } from './account-scheduler.ts';
-import { type ModelDiscoveryResult } from './models.ts';
+import { type DiscoveredModel, type ModelDiscoveryResult } from './models.ts';
 import type { AccountStatus } from './web.ts';
 import type { PluginConfig } from './config.ts';
 import type { RuntimeAccounts } from './runtime.ts';
@@ -20,7 +20,7 @@ export declare class AccountService implements RuntimeAccounts {
     invalidate(id: string, authToken?: string): Promise<void>;
     snapshot(): {
         accounts: {
-            catalogModels?: import("./models.ts").DiscoveredModel[] | undefined;
+            catalogModels?: DiscoveredModel[] | undefined;
             quota?: AccountStatus | undefined;
             active: number;
             id: string;

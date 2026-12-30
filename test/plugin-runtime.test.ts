@@ -86,9 +86,10 @@ test('provider always runs ACP; housekeeping and ask stay restricted print', asy
 function effort(args: string[]): string | undefined { const at = args.indexOf('--effort'); return at < 0 ? undefined : args[at+1] }
 
 test('actual provider and ask argv share effort inheritance, override and explicit auto', async t => {
-  const f = await fixture(t, {queueTimeoutMs:60000})
+  const f = await fixture(t, {queueTimeoutMs:60000, defaultModel:'main', models:['main','fixed','unknown'],
+    modelReasoning:{main:{supportedEfforts:['low','high','max']},fixed:{supportedEfforts:['high']}}})
   for (const [setting, expected] of [[undefined,'high'],['low','low'],['auto',undefined]] as const) {
-    const extra = setting === undefined ? {} : {reasoningEffort:setting as ReasoningEffortId}
+    const extra = {model:'main', ...(setting === undefined ? {} : {reasoningEffort:setting as ReasoningEffortId})}
     assert.equal(effort(JSON.parse((await f.model(extra)).text)), expected)
     assert.equal(effort(JSON.parse(await f.ask('ARGV',extra))), expected)
   }
@@ -98,7 +99,12 @@ test('actual provider and ask argv share effort inheritance, override and explic
   await f.update({reasoningEffort:'max'})
   assert.equal(f.tool.timeoutMs,135000, 'host envelope covers both account and global queue budgets')
   assert.equal(effort(JSON.parse(await f.ask('ARGV'))),'max')
-  assert.equal(effort(JSON.parse((await f.model()).text)),'max')
+  assert.equal(effort(JSON.parse((await f.model({model:'main'})).text)),'max')
+  for (const model of ['fixed','unknown']) {
+    assert.equal(effort(JSON.parse(await f.ask('ARGV',{model}))),undefined)
+    assert.equal(effort(JSON.parse((await f.model({model})).text)),undefined)
+    await assert.rejects(f.ask('ARGV',{model,reasoningEffort:'max'}),/Unsupported reasoning effort/)
+  }
   await f.update({queueTimeoutMs:2147483647},400)
   assert.equal(f.tool.timeoutMs,135000, 'HTTP settings cannot change administrator queue budgets')
   const maximum = await fixture(t,{queueTimeoutMs:2147483647})

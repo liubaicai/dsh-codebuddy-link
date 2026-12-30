@@ -1,8 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { isDeepStrictEqual } from 'node:util'
 import type { SettingsStore } from './settings.ts'
 import { isModelIdentifier } from './metadata.ts'
 import { isRequestModelIdentifier } from './model-id.ts'
-import { isCodeBuddyEffort } from './config.ts'
+import { isCatalogModelId, isCodeBuddyEffort, parseModelReasoning, type ModelReasoning } from './config.ts'
+import type { DiscoveredModel } from './models.ts'
 import type { AccountService } from './account-service.ts'
 
 export interface AccountStatus {
@@ -26,15 +28,21 @@ export interface AuthService {
   cancelAll(): void
 }
 export function registerSettingsRoutes(server: WebServerLike, store: SettingsStore, notify: () => void,
-  refreshAccount: () => Promise<AccountStatus> = async () => ({status:'unavailable', message:'账户积分接口尚不可用；请在 CodeBuddy / WorkBuddy 客户端查看。'}), auth?: AuthService, refreshModels?: () => Promise<{models:{id:string;name:string;contextWindow?:number}[];message?:string}>,
+  refreshAccount: () => Promise<AccountStatus> = async () => ({status:'unavailable', message:'账户积分接口尚不可用；请在 CodeBuddy / WorkBuddy 客户端查看。'}), auth?: AuthService, refreshModels?: () => Promise<{models:DiscoveredModel[];message?:string}>,
   readRuns: () => unknown[] = () => [], accounts?: AccountService): () => void {
   let account: AccountStatus = {status:'unavailable',message:'点击刷新查询账户积分。'}
   let pending: Promise<void> | undefined
   let generation = 0
-  let catalog: {id:string;name:string;contextWindow?:number}[] = []
+  let catalog: DiscoveredModel[] = []
   let modelPending: Promise<void> | undefined
   let modelMessage = ''
-  const resetAccount = () => { generation++; pending = undefined; modelPending = undefined; catalog = []; modelMessage = ''; accounts?.changed(); notify(); account = {status:'unavailable',message:'账户已更新，请刷新积分。'} }
+  const resetCatalog = () => {
+    generation++; pending = undefined; modelPending = undefined; catalog = []; modelMessage = ''
+    if (Object.keys(store.config.modelReasoning).length) {
+      try { store.update({modelReasoning:{}}) } catch { /* metadata writes must not undo a successful account operation */ }
+    }
+  }
+  const resetAccount = () => { resetCatalog(); accounts?.changed(); notify(); account = {status:'unavailable',message:'账户已更新，请刷新积分。'} }
   const snapshot = async () => ({
     ...(store.loadError ? {settingsError:store.loadError} : {}),
     modelMessage,
@@ -42,7 +50,7 @@ export function registerSettingsRoutes(server: WebServerLike, store: SettingsSto
     auth: auth ? await auth.status() : {configured:false},
     config: {enabled:store.config.enabled, permissionMode:store.config.permissionMode, models:store.config.models,
       hiddenModels:store.config.hiddenModels, defaultModel:store.config.defaultModel, fallbackModels:store.config.fallbackModels, tools:store.config.tools,
-      reasoningEffort:store.config.reasoningEffort, maxConcurrency:store.config.maxConcurrency,
+      reasoningEffort:store.config.reasoningEffort, modelReasoning:store.config.modelReasoning, maxConcurrency:store.config.maxConcurrency,
       queueTimeoutMs:store.config.queueTimeoutMs, stallWarnMs:store.config.stallWarnMs,
       agent:store.config.agent, addDirs:store.config.addDirs, autoCompact:store.config.autoCompact,
       toolMode:store.config.toolMode, strictMcp:store.config.strictMcp,
@@ -100,6 +108,7 @@ export function registerSettingsRoutes(server: WebServerLike, store: SettingsSto
                 } else if (action === 'account/remove') await accounts.remove(input.id)
                 else await accounts.refresh(input.id)
               }
+              if (action === 'account/select' || action === 'account/remove' || input.enabled !== undefined) resetCatalog()
               notify()
               send(200,await snapshot()); return
             }
@@ -108,12 +117,22 @@ export function registerSettingsRoutes(server: WebServerLike, store: SettingsSto
               const version = generation
               modelPending ??= refreshModels().then(value => {
                 if (version !== generation) return
-                catalog = value.models; modelMessage = value.message ?? ''
-                // Persist discovered context windows as plain metadata so the adapter
-                // can advertise honest per-model limits; never fails the discovery.
-                const windows: Record<string, number> = {}
-                for (const model of value.models) if (Number.isSafeInteger(model.contextWindow) && model.contextWindow! > 0) windows[model.id] = model.contextWindow!
-                if (Object.keys(windows).length) { try { store.update({modelContext: {...store.config.modelContext, ...windows}}) } catch { /* metadata only */ } }
+                modelMessage = value.message ?? ''
+                const modelContext = {...store.config.modelContext}
+                const modelReasoning: Record<string, ModelReasoning> = {}
+                catalog = []
+                for (const {id, name, contextWindow, reasoning} of value.models) {
+                  if (!isCatalogModelId(id)) continue
+                  catalog.push({id, name, contextWindow})
+                  if (Number.isSafeInteger(contextWindow) && contextWindow! > 0) modelContext[id] = contextWindow!
+                  const levels = parseModelReasoning(reasoning)
+                  if (levels) modelReasoning[id] = levels
+                }
+                // An unavailable catalog is not evidence that a model lost support.
+                // A successful catalog replaces all prior levels, even if none remain.
+                if (!catalog.length || (isDeepStrictEqual(modelReasoning, store.config.modelReasoning) && isDeepStrictEqual(modelContext, store.config.modelContext))) return
+                try { store.update({modelReasoning, modelContext}) } catch { return }
+                notify()
               }).catch(() => { throw new Error('模型列表获取失败，请检查网络后重试。') }).finally(() => { if (version === generation) modelPending = undefined })
               await modelPending
             } else {

@@ -36,10 +36,40 @@ const extraDefaults = {
 };
 const modes = ['dontAsk', 'plan', 'acceptEdits'];
 // The classic-script entry cannot import server modules.
-const efforts = ['auto', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'];
+const modelEfforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+// Older servers and run history may still carry the workflow mode.
+const efforts = ['auto', ...modelEfforts, 'ultracode'];
 const bounded = (value, min, max) => typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const strings = (value) => Array.isArray(value) && value.every(item => typeof item === 'string');
+function parseModelReasoning(value) {
+    const result = Object.create(null);
+    if (!isRecord(value))
+        return result;
+    for (const [id, entry] of Object.entries(value)) {
+        if (!isRequestModelIdentifier(id) || !isRecord(entry) || !strings(entry.supportedEfforts))
+            continue;
+        const supportedEfforts = [...new Set(entry.supportedEfforts.filter(level => modelEfforts.includes(level)))];
+        const defaultEffort = typeof entry.defaultEffort === 'string' && supportedEfforts.includes(entry.defaultEffort) ? entry.defaultEffort : undefined;
+        result[id] = { supportedEfforts, defaultEffort };
+    }
+    return result;
+}
+// With a baseline, only normalize edited fields. Never write back stale values on an unrelated save.
+function compatibleEfforts(config, capabilities, baseline) {
+    const valid = (model, level) => level === 'auto' || capabilities[model]?.supportedEfforts.includes(level);
+    const sideModel = config.sideModel || config.defaultModel;
+    const keepMain = baseline?.defaultModel === config.defaultModel && baseline.reasoningEffort === config.reasoningEffort;
+    const keepSide = baseline && (baseline.sideModel || baseline.defaultModel) === sideModel && baseline.sideEffort === config.sideEffort;
+    const reasoningEffort = keepMain || valid(config.defaultModel, config.reasoningEffort) ? config.reasoningEffort : 'auto';
+    const sideEffort = keepSide || !config.sideEffort || valid(sideModel, config.sideEffort) ? config.sideEffort : 'auto';
+    return reasoningEffort === config.reasoningEffort && sideEffort === config.sideEffort ? config : { ...config, reasoningEffort, sideEffort };
+}
+function effortOptions(model) {
+    const label = model?.defaultEffort ? `auto（官方默认 ${model.defaultEffort}）` : model?.supportedEfforts.length ? 'auto' : 'auto（未声明可调档位）';
+    return [h('option', { key: 'auto', value: 'auto' }, label),
+        ...(model?.supportedEfforts ?? []).map(id => h('option', { key: id, value: id }, id))];
+}
 function parseAccount(value) {
     if (!isRecord(value) || !['ok', 'unavailable', 'auth-required', 'error'].includes(String(value.status)))
         throw new Error('服务端状态格式无效');
@@ -152,7 +182,7 @@ function parseStatus(value) {
         || !bounded(queueTimeoutMs, 1, 2147483647) || !bounded(stallWarnMs, 0, 2147483647))
         throw new Error('服务端状态格式无效');
     return { settingsError: typeof value.settingsError === 'string' && value.settingsError.length > 0,
-        modelMessage: parseModelMessage(value.modelMessage),
+        modelMessage: parseModelMessage(value.modelMessage), modelReasoning: parseModelReasoning(c.modelReasoning),
         config: { ...parseEnhancements(c), enabled: c.enabled, permissionMode: c.permissionMode, models: c.models, hiddenModels: c.hiddenModels,
             defaultModel: c.defaultModel, fallbackModels, tools: c.tools, dangerouslySkipPermissions, reasoningEffort, maxConcurrency, queueTimeoutMs, stallWarnMs },
         account: parseAccount(value.account), accountPool: parsePool(value.accountPool),
@@ -385,6 +415,9 @@ function renderRun(run) {
 function SettingsPanel() {
     const [status, storeStatus] = useState(null);
     const [draft, setDraft] = useState(null);
+    const levels = draft && status ? compatibleEfforts(draft, status.modelReasoning) : null;
+    const sideCapabilities = draft && status ? status.modelReasoning[draft.sideModel || draft.defaultModel] : undefined;
+    const inheritedEffort = draft && sideCapabilities?.supportedEfforts.includes(draft.reasoningEffort) ? draft.reasoningEffort : 'auto';
     const [filter, setFilter] = useState('');
     const [editingDirs, setEditingDirs] = useState(false);
     const baseline = useRef(null);
@@ -407,8 +440,9 @@ function SettingsPanel() {
     const [authBusy, setAuthBusy] = useState(false);
     const [authError, setAuthError] = useState('');
     const [authNotice, setAuthNotice] = useState('');
-    const authPending = useRef(false);
+    const authPending = useRef(null);
     const authExpires = useRef(0);
+    const autoCheck = useRef(null);
     const loginLink = useRef(null);
     const authSequence = useRef(0);
     const [renaming, setRenaming] = useState(null);
@@ -425,21 +459,28 @@ function SettingsPanel() {
     function setStatus(result) {
         settingsError.current = result.settingsError;
         baseline.current ??= result.config;
+        // A catalog refresh may invalidate an unsaved selection. Keep unrelated edits.
+        const saved = baseline.current;
+        setDraft(previous => previous && previous !== saved ? compatibleEfforts(previous, result.modelReasoning, saved) : previous);
         for (const notify of badgeListeners)
             notify(result);
         storeStatus(result);
     }
-    // Polls are read-only and leave controls enabled. An explicit operation reserves
-    // its lock immediately, invalidates the poll, then waits for it to settle.
+    function finishLogin(message) {
+        autoCheck.current = null;
+        authExpires.current = 0;
+        setAuthFlow(null);
+        setAuthError('');
+        setAuthNotice(message);
+    }
     function pollStatus() {
         if (active.current && authExpires.current && !authPending.current && Date.now() >= authExpires.current) {
-            authExpires.current = 0;
-            setAuthFlow(null);
-            setAuthError('');
-            setAuthNotice('登录链接已过期，请重新添加账户或重新授权。');
+            finishLogin('登录链接已过期，请重新添加账户或重新授权。');
         }
         if (!active.current || polling.current || pending.current || authPending.current)
             return;
+        if (autoCheck.current)
+            return autoCheck.current();
         const ticket = ++sequence.current;
         const work = request('status').then(result => {
             if (!active.current || ticket !== sequence.current)
@@ -465,19 +506,35 @@ function SettingsPanel() {
         if (current())
             setStatus(models);
     }
+    const waitingForLogin = '请在浏览器中完成授权，正在自动检查登录结果…';
+    function watchLogin() {
+        if (!authFlow?.verificationUri || !authExpires.current || autoCheck.current || authPending.current === 'cancel')
+            return;
+        autoCheck.current = () => void authenticate('poll');
+        setAuthError('');
+        setAuthNotice(waitingForLogin);
+    }
     async function authenticate(action, accountId) {
-        if (!active.current || authPending.current || pending.current || !status)
+        if (!active.current || pending.current || !status)
+            return;
+        // Cancellation supersedes an outstanding check. Its late reply loses its ticket.
+        if (authPending.current && !(action === 'cancel' && authPending.current === 'poll' && autoCheck.current))
             return;
         if (action === 'start' && authFlow)
             return;
-        if ((action === 'poll' || action === 'cancel') && !authFlow)
+        if (action !== 'start' && (!authFlow || !authExpires.current))
             return;
-        authPending.current = true;
+        if (action === 'cancel')
+            autoCheck.current = null;
+        authPending.current = action;
         const ticket = ++authSequence.current;
         ++sequence.current;
-        setAuthBusy(true);
-        setAuthError('');
-        setAuthNotice('');
+        const automatic = action === 'poll' && !!autoCheck.current;
+        setAuthBusy(automatic ? 'checking' : true);
+        if (!automatic) {
+            setAuthError('');
+            setAuthNotice('');
+        }
         const current = () => active.current && ticket === authSequence.current;
         try {
             if (polling.current)
@@ -492,20 +549,18 @@ function SettingsPanel() {
                 const flow = result;
                 authExpires.current = Date.now() + flow.expiresIn * 1000;
                 setAuthFlow(flow);
-                setAuthNotice('在官方页面授权后，检查登录结果。');
+                setAuthNotice(flow.verificationUri ? '点击“打开浏览器登录”前往官方页面授权，插件会自动检查登录结果。' : '');
             }
             else if (action === 'cancel') {
-                authExpires.current = 0;
-                setAuthFlow(null);
-                setAuthNotice('登录已取消，已有账户保持不变。');
+                finishLogin('登录已取消，已有账户保持不变。');
             }
             else if (result.status === 'pending') {
-                setAuthNotice('尚未完成登录，请授权后再次检查。');
+                setAuthError('');
+                setAuthNotice(autoCheck.current ? waitingForLogin : '尚未完成登录，请授权后再次检查。');
             }
             else {
-                authExpires.current = 0;
-                setAuthFlow(null);
-                setAuthNotice('登录信息已更新。');
+                finishLogin('登录信息已更新。');
+                setAuthBusy(true);
                 // Auth never replaces the user's unsaved model draft.
                 try {
                     await refreshAccount(current);
@@ -517,12 +572,18 @@ function SettingsPanel() {
             }
         }
         catch (cause) {
-            if (current())
-                setAuthError(cause instanceof Error ? cause.message.slice(0, 300) : '登录请求失败，请重试');
+            if (current()) {
+                if (autoCheck.current)
+                    setAuthNotice('暂时无法检查登录结果，将自动重试。');
+                else if (action === 'cancel')
+                    setAuthError('取消登录失败，请再次点击“取消登录”。');
+                else
+                    setAuthError(cause instanceof Error ? cause.message.slice(0, 300) : '登录请求失败，请重试');
+            }
         }
         finally {
             if (ticket === authSequence.current) {
-                authPending.current = false;
+                authPending.current = null;
                 if (active.current)
                     setAuthBusy(false);
             }
@@ -603,10 +664,11 @@ function SettingsPanel() {
             const result = await request(action, body);
             if (!active.current || ticket !== sequence.current)
                 return;
+            const changedScope = action === 'account/select' || action === 'account/remove' || body.enabled !== undefined;
             setStatus(result);
             setRenaming(null);
             setRemoving(null);
-            setNotice('账户已更新');
+            setNotice(changedScope ? '账户已更新，请点击“获取模型列表”刷新可用推理强度。' : '账户已更新');
         }
         catch (cause) {
             if (active.current && ticket === sequence.current)
@@ -625,7 +687,7 @@ function SettingsPanel() {
         setAuthBusy(false);
         void load('initial');
         const timer = setInterval(pollStatus, 2000);
-        return () => { clearInterval(timer); active.current = false; ++sequence.current; ++authSequence.current; pending.current = false; authPending.current = false; polling.current = null; };
+        return () => { clearInterval(timer); autoCheck.current = null; active.current = false; ++sequence.current; ++authSequence.current; pending.current = false; authPending.current = null; polling.current = null; };
     }, []);
     function help(key, label, description, trigger = '?') {
         const id = `${tooltipPrefix.current}-${key}`;
@@ -640,7 +702,14 @@ function SettingsPanel() {
                 boxSizing: 'border-box', padding: '10px 12px', border, borderRadius: '6px', background: 'var(--dsw-alias-bg-overlay, var(--dsw-alias-bg-base))',
                 color: foreground, fontSize: '12px', fontWeight: 400, lineHeight: 1.6 } }, description) : null);
     }
-    const update = (patch) => { setDraft(previous => previous ? { ...previous, ...patch } : previous); setNotice(''); };
+    const update = (patch) => {
+        setDraft(previous => {
+            if (!previous || !status)
+                return previous;
+            return compatibleEfforts({ ...previous, ...patch }, status.modelReasoning, previous);
+        });
+        setNotice('');
+    };
     const models = new Map();
     for (const model of status?.catalogModels ?? [])
         models.set(model.id, model.name);
@@ -653,7 +722,8 @@ function SettingsPanel() {
     const validMode = !!draft && modes.includes(draft.permissionMode);
     const validEffort = !!draft && efforts.includes(draft.reasoningEffort);
     const pool = status?.accountPool;
-    const locked = !!busy || authBusy;
+    const locked = !!busy || authBusy === true;
+    const requestLocked = locked || authBusy === 'checking';
     const accountLocked = locked || !!authFlow;
     const dirty = stallMinutes !== null || JSON.stringify(draft) !== JSON.stringify(baseline.current);
     useEffect(() => {
@@ -678,13 +748,13 @@ function SettingsPanel() {
         return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } }, h('div', { style: { ...row, gap: '10px', color: secondary, fontSize: '12px' } }, h('span', null, `剩余：${amount(account?.remaining)}`), h('span', null, `总额：${amount(account?.total)}`), h('span', null, `已用：${amount(account?.used)}`), account?.status && account.status !== 'ok' ? h('span', null, accountLabels[account.status]) : null), percent === undefined ? null : h('div', { role: 'meter', 'aria-label': '剩余积分比例', 'aria-valuenow': percent, 'aria-valuemin': 0, 'aria-valuemax': 100,
             style: { height: '5px', borderRadius: '4px', background: subtle, overflow: 'hidden' } }, h('div', { style: { width: `${percent}%`, height: '100%', background: percent <= 15 ? danger : success } })));
     }
-    return h('section', { 'aria-label': 'CodeBuddy 设置', className: 'cb-settings', style: { width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '8px', fontSize: '13px', lineHeight: 1.5, color: foreground } }, h('style', null, settingsCss), h('div', { className: 'cb-split', style: { ...box, paddingBlock: '10px', background: `linear-gradient(100deg, ${activeFill}, ${surface} 70%)` } }, h('div', { style: row }, h('h2', { style: { margin: 0, fontSize: '14px', fontWeight: 700 } }, icon('code'), 'CodeBuddy'), status ? statusBadge(status) : null), status ? h('span', { style: caption }, `ACP stdio  /  ${status.config.models.filter(id => !status.config.hiddenModels.includes(id)).length} 个模型已启用`) : null), busy || authBusy ? h('progress', { 'aria-label': busy || '登录操作中', style: { width: '100%', height: 4, accentColor: accent } }) : null, h('div', { role: 'status', 'aria-live': 'polite', style: { color: secondary, marginBottom: busy || notice ? '8px' : 0 } }, busy ? `${busy}…` : notice), status?.settingsError ? h('div', { role: 'alert', style: { marginBottom: '10px' } }, settingsErrorHelp) : null, error ? h('div', { role: 'alert', style: { marginBottom: '10px' } }, error, !status ? h('button', { type: 'button', disabled: !!busy, onClick: () => void load('initial') }, '重试加载') : null) : null, h('section', { style: box, 'aria-label': '账户列表' }, h('div', { style: head }, h('div', { style: row }, h('h3', null, '账户'), h('span', { style: badge }, `${readyAccounts.length}/${pool?.accounts.length ?? 0} 已授权并启用`)), h('div', { style: row }, h('button', { type: 'button', disabled: accountLocked || !status, onClick: () => void load('refresh') }, icon('refresh'), '刷新账户'), h('button', { type: 'button', style: primary, disabled: accountLocked || !status, onClick: () => void authenticate('start') }, icon('plus'), '添加账户'))), h('div', { role: 'status', 'aria-live': 'polite', style: caption }, authBusy ? '登录操作中…' : authNotice), authError ? h('p', { role: 'alert' }, authError) : null, authFlow ? h('div', { style: { ...box, marginTop: 8, background: activeFill } }, authFlow.verificationUri ? h('a', { ref: loginLink, href: authFlow.verificationUri, target: '_blank', rel: 'noopener noreferrer', style: { margin: '0 0 8px' } }, '打开浏览器登录')
-        : h('p', { role: 'alert' }, '授权链接不安全，已禁止打开。请取消后重试。'), h('div', { style: row }, h('button', { type: 'button', disabled: locked, onClick: () => void authenticate('poll') }, '检查登录结果'), h('button', { type: 'button', disabled: locked, onClick: () => void authenticate('cancel') }, '取消登录'))) : null, h('div', { className: 'cb-split', style: { marginBottom: 10 } }, h('div', { role: 'group', 'aria-label': '账户使用方式', style: segment }, h('button', { type: 'button', 'aria-pressed': pool?.mode === 'fixed', disabled: accountLocked || !fixedId,
+    return h('section', { 'aria-label': 'CodeBuddy 设置', className: 'cb-settings', style: { width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '8px', fontSize: '13px', lineHeight: 1.5, color: foreground } }, h('style', null, settingsCss), h('div', { className: 'cb-split', style: { ...box, paddingBlock: '10px', background: `linear-gradient(100deg, ${activeFill}, ${surface} 70%)` } }, h('div', { style: row }, h('h2', { style: { margin: 0, fontSize: '14px', fontWeight: 700 } }, icon('code'), 'CodeBuddy'), status ? statusBadge(status) : null), status ? h('span', { style: caption }, `ACP stdio  /  ${status.config.models.filter(id => !status.config.hiddenModels.includes(id)).length} 个模型已启用`) : null), locked ? h('progress', { 'aria-label': busy || '登录操作中', style: { width: '100%', height: 4, accentColor: accent } }) : null, h('div', { role: 'status', 'aria-live': 'polite', style: { color: secondary, marginBottom: busy || notice ? '8px' : 0 } }, busy ? `${busy}…` : notice), status?.settingsError ? h('div', { role: 'alert', style: { marginBottom: '10px' } }, settingsErrorHelp) : null, error ? h('div', { role: 'alert', style: { marginBottom: '10px' } }, error, !status ? h('button', { type: 'button', disabled: !!busy, onClick: () => void load('initial') }, '重试加载') : null) : null, h('section', { style: box, 'aria-label': '账户列表' }, h('div', { style: head }, h('div', { style: row }, h('h3', null, '账户'), h('span', { style: badge }, `${readyAccounts.length}/${pool?.accounts.length ?? 0} 已授权并启用`)), h('div', { style: row }, h('button', { type: 'button', disabled: accountLocked || !status, onClick: () => void load('refresh') }, icon('refresh'), '刷新账户'), h('button', { type: 'button', style: primary, disabled: accountLocked || !status, onClick: () => void authenticate('start') }, icon('plus'), '添加账户'))), h('div', { role: 'status', 'aria-live': 'polite', style: caption }, authBusy === true ? '登录操作中…' : authNotice), authError ? h('p', { role: 'alert' }, authError) : null, authFlow ? h('div', { style: { ...box, marginTop: 8, background: activeFill } }, authFlow.verificationUri ? h('a', { ref: loginLink, href: authFlow.verificationUri, target: '_blank', rel: 'noopener noreferrer', onClick: watchLogin, style: { margin: '0 0 8px' } }, '打开浏览器登录')
+        : h('p', { role: 'alert' }, '授权链接不安全，已禁止打开。请取消后重试。'), h('div', { style: row }, h('button', { type: 'button', disabled: requestLocked, onClick: () => void authenticate('poll') }, '检查登录结果'), h('button', { type: 'button', disabled: locked, onClick: () => void authenticate('cancel') }, '取消登录'))) : null, h('div', { className: 'cb-split', style: { marginBottom: 10 } }, h('div', { role: 'group', 'aria-label': '账户使用方式', style: segment }, h('button', { type: 'button', 'aria-pressed': pool?.mode === 'fixed', disabled: accountLocked || !fixedId,
         style: pool?.mode === 'fixed' ? selectedStyle : { background: 'transparent', borderColor: 'transparent' }, onClick: () => void manageAccount('account/select', { mode: 'fixed', accountId: fixedId }) }, '固定账户'), h('button', { type: 'button', 'aria-pressed': pool?.mode === 'pool', disabled: accountLocked || !pool,
         style: pool?.mode === 'pool' ? selectedStyle : { background: 'transparent', borderColor: 'transparent' }, onClick: () => void manageAccount('account/select', { mode: 'pool' }) }, '账户池')), h('span', { style: caption }, pool?.mode === 'pool' ? `新会话轮询分配，已有会话优先沿用原账户。${fixedAccount ? `切回固定模式将立即使用「${fixedAccount.name}」。` : ''}` : '账户操作立即生效，不受下方撤销更改影响。')), h('div', { className: pool && pool.accounts.length > 1 ? 'cb-accounts' : undefined }, ...(pool?.accounts ?? []).map(account => h('div', { key: account.id, 'aria-label': `账户 ${account.name}`, style: { ...box, ...field, padding: '10px 12px', gap: '9px', marginBottom: 6,
             ...(pool.mode === 'fixed' && pool.selectedAccountId === account.id ? { borderColor: accent } : {}) } }, h('div', { style: { ...row, justifyContent: 'space-between' } }, h('div', { style: { ...row, minWidth: 0 } }, h('strong', { style: { overflowWrap: 'anywhere' } }, account.name), h('span', { style: { ...badge, color: !account.enabled ? secondary : account.authState === 'ready' ? success : danger } }, !account.enabled ? '已停用' : account.authState === 'ready' ? '已授权' : '需授权'), pool.mode === 'fixed' && pool.selectedAccountId === account.id ? h('span', { style: { ...badge, color: accent, background: activeFill } }, '当前') : null, account.active ? h('span', { style: { fontSize: '12px', color: secondary } }, `运行中 ${account.active}`) : null), h('div', { style: row }, h('button', { type: 'button', disabled: accountLocked || !account.enabled || account.authState !== 'ready' || (pool.mode === 'fixed' && pool.selectedAccountId === account.id), onClick: () => void manageAccount('account/select', { mode: 'fixed', accountId: account.id }) }, pool.mode === 'pool' ? '固定使用此账户' : '使用'), h('button', { type: 'button', disabled: accountLocked, onClick: () => void manageAccount('account/refresh', { id: account.id }) }, '刷新'), h('details', null, h('summary', { style: { ...caption, padding: '4px' } }, '更多操作'), h('div', { style: { ...row, marginTop: 5 } }, h('button', { type: 'button', disabled: accountLocked, onClick: () => { setRenaming(account.id); setAccountName(account.name); setRemoving(null); } }, '重命名'), h('button', { type: 'button', disabled: accountLocked, 'aria-label': `${account.enabled ? '停用' : '启用'} ${account.name}`, onClick: () => void manageAccount('account/update', { id: account.id, enabled: !account.enabled }) }, account.enabled ? '停用' : '启用'), h('button', { type: 'button', disabled: accountLocked, onClick: () => void authenticate('start', account.id) }, '重新授权'), h('button', { type: 'button', disabled: accountLocked, style: { color: danger }, onClick: () => { setRemoving(account.id); setRenaming(null); } }, '删除'))))), quotaView(account.quota), account.catalogModels?.length ? h('details', null, h('summary', { style: caption }, `账户模型目录 (${account.catalogModels.length})`), h('div', { style: { ...row, marginTop: 6 } }, ...account.catalogModels.map(model => h('span', { key: model.id, title: model.id, style: { ...badge, overflowWrap: 'anywhere' } }, model.name)))) : null, renaming === account.id ? h('div', { style: row }, h('label', { style: { ...field, flex: '1 1 160px' } }, '账户名称', h('input', { value: accountName, maxLength: 100, disabled: accountLocked, autoComplete: 'off',
         onChange: (event) => setAccountName(event.target.value) })), h('button', { type: 'button', disabled: accountLocked || !accountName.trim(), onClick: () => void manageAccount('account/update', { id: account.id, name: accountName.trim() }) }, '确认重命名'), h('button', { type: 'button', disabled: accountLocked, onClick: () => setRenaming(null) }, '取消重命名')) : null, removing === account.id ? h('div', { role: 'group', 'aria-label': '确认删除账户', style: row }, h('span', null, '删除此账户？'), h('button', { type: 'button', disabled: accountLocked, onClick: () => void manageAccount('account/remove', { id: account.id }) }, '确认删除'), h('button', { type: 'button', disabled: accountLocked, onClick: () => setRemoving(null) }, '保留账户')) : null))), !pool?.accounts.length ? h('div', { style: { color: secondary } }, pool ? '暂无账户，添加账户以在浏览器登录。' : quotaView(status?.account)) : null), draft ? h('fieldset', { disabled: locked, 'aria-label': '模型与独立委派设置', style: { minWidth: 0, margin: 0, padding: 0, borderWidth: 0 } }, h('section', { style: box, 'aria-label': '模型目录与可见性' }, h('div', { style: head }, h('div', { style: row }, icon('models'), h('h3', null, '启用模型'), h('span', { style: badge }, `${enabledModels.length}/${models.size}`)), h('div', { style: row }, h('input', { type: 'search', 'aria-label': '筛选模型', placeholder: '按名称或 ID 筛选', style: { width: 150 }, value: filter,
-        onChange: (e) => setFilter(e.target.value) }), h('button', { type: 'button', disabled: locked, onClick: () => void load('models') }, icon('refresh'), '获取模型列表'))), status?.modelMessage ? h('p', { role: 'status', 'aria-label': '模型发现说明' }, status.modelMessage) : null, h('div', { role: 'group', 'aria-label': '启用模型', style: { ...row, gap: '6px', marginBottom: '14px', maxHeight: 230, overflowY: 'auto', padding: 4 } }, !visibleModels.length ? h('span', { style: caption }, '没有匹配的模型') : null, ...visibleModels.map(([id, label]) => {
+        onChange: (e) => setFilter(e.target.value) }), h('button', { type: 'button', disabled: requestLocked, onClick: () => void load('models') }, icon('refresh'), '获取模型列表'))), status?.modelMessage ? h('p', { role: 'status', 'aria-label': '模型发现说明' }, status.modelMessage) : null, h('div', { role: 'group', 'aria-label': '启用模型', style: { ...row, gap: '6px', marginBottom: '14px', maxHeight: 230, overflowY: 'auto', padding: 4 } }, !visibleModels.length ? h('span', { style: caption }, '没有匹配的模型') : null, ...visibleModels.map(([id, label]) => {
         const enabled = enabledModels.includes(id);
         return h('button', { key: id, type: 'button', 'aria-pressed': enabled, 'aria-label': `${label} (${id})`,
             title: id, style: { borderRadius: '6px', overflowWrap: 'anywhere', ...(enabled ? selectedStyle : { color: secondary }) },
@@ -693,7 +763,7 @@ function SettingsPanel() {
                 sideModel: enabled && draft.sideModel === id ? '' : draft.sideModel,
                 fallbackModels: enabled ? draft.fallbackModels.filter(model => model !== id) : draft.fallbackModels,
                 defaultModel: enabled && draft.defaultModel === id ? enabledModels.find(model => model !== id) ?? '' : draft.defaultModel || id }) }, enabled ? '✓ ' : '', label);
-    })), h('div', { className: 'cb-grid', style: { marginBottom: '12px' } }, h('label', { style: field }, '默认模型', h('select', { value: draft.defaultModel, onChange: (event) => update({ defaultModel: event.target.value }) }, h('option', { value: '', disabled: true }, '请选择默认模型'), !validDefault && draft.defaultModel ? h('option', { value: draft.defaultModel, disabled: true }, `${draft.defaultModel}（已禁用，请重选）`) : null, ...enabledModels.map(id => h('option', { key: id, value: id }, models.get(id))))), h('label', { style: field }, '默认推理强度', h('select', { value: draft.reasoningEffort, onChange: (event) => update({ reasoningEffort: event.target.value }) }, ...efforts.map(effort => h('option', { key: effort, value: effort }, effort))))), h('div', { style: field }, h('span', { title: '执行模型遇到 429 时，按选择顺序尝试候选模型，使用同会话续接，不会跨进程重跑；未选择候选或候选耗尽则报错结束。' }, '候选模型'), h('div', { role: 'group', 'aria-label': '候选模型', style: { ...row, gap: '6px' } }, ...[...draft.fallbackModels, ...enabledModels.filter(id => id !== 'default' && !draft.fallbackModels.includes(id))].map(id => {
+    })), h('div', { className: 'cb-grid', style: { marginBottom: '12px' } }, h('label', { style: field }, '默认模型', h('select', { value: draft.defaultModel, onChange: (event) => update({ defaultModel: event.target.value }) }, h('option', { value: '', disabled: true }, '请选择默认模型'), !validDefault && draft.defaultModel ? h('option', { value: draft.defaultModel, disabled: true }, `${draft.defaultModel}（已禁用，请重选）`) : null, ...enabledModels.map(id => h('option', { key: id, value: id }, models.get(id))))), h('label', { style: field }, '默认推理强度', h('select', { value: levels?.reasoningEffort, onChange: (event) => update({ reasoningEffort: event.target.value }) }, ...effortOptions(status?.modelReasoning[draft.defaultModel])))), h('div', { style: field }, h('span', { title: '执行模型遇到 429 时，按选择顺序尝试候选模型，使用同会话续接，不会跨进程重跑；未选择候选或候选耗尽则报错结束。' }, '候选模型'), h('div', { role: 'group', 'aria-label': '候选模型', style: { ...row, gap: '6px' } }, ...[...draft.fallbackModels, ...enabledModels.filter(id => id !== 'default' && !draft.fallbackModels.includes(id))].map(id => {
         const index = draft.fallbackModels.indexOf(id);
         return h('button', { key: id, type: 'button', 'aria-label': `候选 ${id}`, 'aria-pressed': index >= 0,
             style: { padding: '3px 8px', overflowWrap: 'anywhere', ...(index >= 0 ? selectedStyle : {}) },
@@ -702,7 +772,7 @@ function SettingsPanel() {
                         ? previous.fallbackModels.filter(model => model !== id) : [...previous.fallbackModels, id] } : previous);
                 setNotice('');
             } }, index >= 0 ? `${index + 1} ${models.get(id) ?? id}` : models.get(id));
-    }), !enabledModels.some(id => id !== 'default') ? h('span', { style: { color: secondary } }, '请先启用具体模型') : null), h('span', { style: caption }, '主任务遇到 HTTP 429 时按编号顺序切换。取消后重选可排到末尾。'))), h('section', { style: box, 'aria-label': '功能与界面' }, h('div', { style: head }, h('h3', null, icon('sliders'), '功能与界面'), h('span', { style: badge }, '/codebuddy')), binary('旁路提问与通俗解释', '只发送本次输入，禁用内置工具和外部 MCP。命令结果会留在 DSH 会话记录中。', draft.sideEnabled, sideEnabled => update({ sideEnabled })), draft.sideEnabled ? h('div', { style: { ...box, background: subtle, marginBottom: 6 } }, h('div', { className: 'cb-grid' }, h('label', { style: field }, '旁路模型', h('select', { value: draft.sideModel, onChange: (e) => update({ sideModel: e.target.value }) }, h('option', { value: '' }, '跟随默认模型'), ...enabledModels.map(id => h('option', { key: id, value: id }, models.get(id))))), h('label', { style: field }, '旁路推理强度', h('select', { value: draft.sideEffort, onChange: (e) => update({ sideEffort: e.target.value }) }, h('option', { value: '' }, '跟随默认推理强度'), ...efforts.map(id => h('option', { key: id, value: id }, id))))), h('div', { className: 'cb-grid', style: { ...caption, marginTop: 8 } }, h('code', null, '/codebuddy ask <问题>'), h('code', null, '/codebuddy explain <文本>'))) : null, binary('会话标题栏徽标', '显示插件授权状态或账户池数量，打开会话或刷新设置时更新。', draft.showHeaderBadge, showHeaderBadge => update({ showHeaderBadge })), option('实时思考区', '下次主任务开始时生效，只影响插件的实时预览。', choices('实时思考区', draft.progressMode, [['expanded', '展开'], ['collapsed', '折叠'], ['hidden', '隐藏']], progressMode => update({ progressMode }))), draft.progressMode === 'hidden' ? null : binary('自动跟随输出', '向上滚动暂停跟随，回到底部继续。', draft.followProgress, followProgress => update({ followProgress })), h('details', { style: { ...caption, marginTop: 6 } }, h('summary', null, '查看快捷命令说明'), ...[['status', '查看配置与权限'], ['models', '查看启用的模型'], ['runs', '查看最近的调用'], ['help', '查看帮助']].map(([cmd, desc]) => h('div', { key: cmd, className: 'cb-split', style: { marginTop: 6 } }, h('code', null, `/codebuddy ${cmd}`), desc)))), h('section', { style: box, 'aria-label': '运行与生态' }, h('div', { style: { ...head, position: 'relative' } }, h('h3', null, icon('play'), '运行与生态'), h('div', { style: row }, h('span', { style: badge }, 'ACP stdio'), help('safety', '模型与独立委派安全说明', safetyHelp))), h('div', { style: caption }, '主任务使用 CodeBuddy 原生工具，可在 DSH 沙箱外读写文件和执行命令。仅在可信工作区使用。'), h('div', { className: 'cb-grid', style: { marginBlock: 10 } }, h('label', { style: field }, '权限模式', h('select', { value: draft.permissionMode, onChange: (event) => update({ permissionMode: event.target.value }) }, !validMode ? h('option', { value: draft.permissionMode, disabled: true }, `未知模式：${draft.permissionMode}`) : null, h('option', { value: 'dontAsk' }, '不询问'), h('option', { value: 'plan' }, '规划模式'), h('option', { value: 'acceptEdits' }, '接受编辑'))), h('label', { style: field }, '主任务工具策略', h('select', { value: draft.toolMode, onChange: (e) => update({ toolMode: e.target.value }) }, h('option', { value: '' }, '跟随 CLI 设置'), ...['cli', 'ptc', 'minimal', 'create'].map(id => h('option', { key: id, value: id }, id))))), h('div', { style: { ...row, position: 'relative', marginBottom: 8 } }, h('label', { style: { ...row, gap: '4px' } }, h('input', { type: 'checkbox', name: 'dangerouslySkipPermissions', checked: draft.dangerouslySkipPermissions,
+    }), !enabledModels.some(id => id !== 'default') ? h('span', { style: { color: secondary } }, '请先启用具体模型') : null), h('span', { style: caption }, '主任务遇到 HTTP 429 时按编号顺序切换。取消后重选可排到末尾。'))), h('section', { style: box, 'aria-label': '功能与界面' }, h('div', { style: head }, h('h3', null, icon('sliders'), '功能与界面'), h('span', { style: badge }, '/codebuddy')), binary('旁路提问与通俗解释', '只发送本次输入，禁用内置工具和外部 MCP。命令结果会留在 DSH 会话记录中。', draft.sideEnabled, sideEnabled => update({ sideEnabled })), draft.sideEnabled ? h('div', { style: { ...box, background: subtle, marginBottom: 6 } }, h('div', { className: 'cb-grid' }, h('label', { style: field }, '旁路模型', h('select', { value: draft.sideModel, onChange: (e) => update({ sideModel: e.target.value }) }, h('option', { value: '' }, '跟随默认模型'), ...enabledModels.map(id => h('option', { key: id, value: id }, models.get(id))))), h('label', { style: field }, '旁路推理强度', h('select', { value: levels?.sideEffort, onChange: (e) => update({ sideEffort: e.target.value }) }, h('option', { value: '' }, `跟随默认推理强度（${inheritedEffort}）`), ...effortOptions(sideCapabilities)))), h('div', { className: 'cb-grid', style: { ...caption, marginTop: 8 } }, h('code', null, '/codebuddy ask <问题>'), h('code', null, '/codebuddy explain <文本>'))) : null, binary('会话标题栏徽标', '显示插件授权状态或账户池数量，打开会话或刷新设置时更新。', draft.showHeaderBadge, showHeaderBadge => update({ showHeaderBadge })), option('实时思考区', '下次主任务开始时生效，只影响插件的实时预览。', choices('实时思考区', draft.progressMode, [['expanded', '展开'], ['collapsed', '折叠'], ['hidden', '隐藏']], progressMode => update({ progressMode }))), draft.progressMode === 'hidden' ? null : binary('自动跟随输出', '向上滚动暂停跟随，回到底部继续。', draft.followProgress, followProgress => update({ followProgress })), h('details', { style: { ...caption, marginTop: 6 } }, h('summary', null, '查看快捷命令说明'), ...[['status', '查看配置与权限'], ['models', '查看启用的模型'], ['runs', '查看最近的调用'], ['help', '查看帮助']].map(([cmd, desc]) => h('div', { key: cmd, className: 'cb-split', style: { marginTop: 6 } }, h('code', null, `/codebuddy ${cmd}`), desc)))), h('section', { style: box, 'aria-label': '运行与生态' }, h('div', { style: { ...head, position: 'relative' } }, h('h3', null, icon('play'), '运行与生态'), h('div', { style: row }, h('span', { style: badge }, 'ACP stdio'), help('safety', '模型与独立委派安全说明', safetyHelp))), h('div', { style: caption }, '主任务使用 CodeBuddy 原生工具，可在 DSH 沙箱外读写文件和执行命令。仅在可信工作区使用。'), h('div', { className: 'cb-grid', style: { marginBlock: 10 } }, h('label', { style: field }, '权限模式', h('select', { value: draft.permissionMode, onChange: (event) => update({ permissionMode: event.target.value }) }, !validMode ? h('option', { value: draft.permissionMode, disabled: true }, `未知模式：${draft.permissionMode}`) : null, h('option', { value: 'dontAsk' }, '不询问'), h('option', { value: 'plan' }, '规划模式'), h('option', { value: 'acceptEdits' }, '接受编辑'))), h('label', { style: field }, '主任务工具策略', h('select', { value: draft.toolMode, onChange: (e) => update({ toolMode: e.target.value }) }, h('option', { value: '' }, '跟随 CLI 设置'), ...['cli', 'ptc', 'minimal', 'create'].map(id => h('option', { key: id, value: id }, id))))), h('div', { style: { ...row, position: 'relative', marginBottom: 8 } }, h('label', { style: { ...row, gap: '4px' } }, h('input', { type: 'checkbox', name: 'dangerouslySkipPermissions', checked: draft.dangerouslySkipPermissions,
         onChange: (event) => update({ dangerouslySkipPermissions: event.target.checked }) }), '跳过 CLI 权限检查'), help('danger', '跳过 CLI 权限检查风险说明', dangerHelp, '危险')), binary('隔离外部 MCP', '主任务忽略 CLI 默认加载的 MCP 服务，内置工具仍由工具策略控制。', draft.strictMcp, strictMcp => update({ strictMcp })), option('默认 Agent', '主任务使用的 CodeBuddy Agent 名称，留空沿用 CLI 设置。', h('input', { className: 'cb-control', 'aria-label': '默认 Agent', 'aria-invalid': !validAgent(draft.agent), style: { width: 210 }, placeholder: '例如 reviewer', value: draft.agent, maxLength: 64,
         onChange: (e) => update({ agent: e.target.value }) })), !validAgent(draft.agent) ? h('div', { role: 'alert' }, 'Agent 名称须以英文字母或数字开头，仅可包含字母、数字、点、下划线和连字符。') : null, option('上下文自动压缩', '留空沿用 CLI 设置，auto 跟随模型窗口，也可指定 100000 至 1000000 个 token。', h('input', { className: 'cb-control', 'aria-label': '上下文自动压缩', 'aria-invalid': !validCompact(draft.autoCompact), style: { width: 210 }, placeholder: 'auto 或 200000', value: draft.autoCompact,
         onChange: (e) => update({ autoCompact: e.target.value.trim() }) })), !validCompact(draft.autoCompact) ? h('div', { role: 'alert' }, '请填写 auto 或范围内的整数，也可以留空。') : null, option('附加工作区目录', '允许所有账户的主任务访问这些目录。每行一个主机绝对路径，最多 16 个。', h('button', { type: 'button', 'aria-expanded': editingDirs, onClick: () => setEditingDirs(!editingDirs) }, editingDirs ? '收起目录' : `编辑目录 (${dirs.length})`)), editingDirs ? h('textarea', { 'aria-label': '附加工作区目录', 'aria-invalid': !validDirs, rows: 3, style: { ...controlStyle, width: '100%', resize: 'vertical' }, value: draft.addDirs.join('\n'),
@@ -720,7 +790,7 @@ function SettingsPanel() {
                 setNotice('已撤销更改');
                 setError('');
             }
-        } }, '撤销更改') : null, h('button', { type: 'button', style: primary, disabled: locked || !!status?.settingsError || !validDefault || !validMode || !validEffort || !validStall || !validExtras, onClick: () => void load('config', draft) }, '保存设置'))), !validDefault || !validMode || !validEffort ? h('p', { role: 'alert' }, '请选择有效的权限模式、推理强度与已启用的默认模型。') : null) : null, h('details', { style: box, 'aria-label': '运行记录' }, h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, `运行记录（${status?.runs.length ?? 0}）`), h('p', { style: { fontSize: '12px' } }, '当前进程内存最近 5 条，每 2 秒刷新；不保存提示词或原始输出。'), h('div', { style: { maxHeight: '360px', overflowY: 'auto' } }, ...(status?.runs.length ? status.runs.map(renderRun) : [h('p', null, '暂无运行记录')]))));
+        } }, '撤销更改') : null, h('button', { type: 'button', style: primary, disabled: requestLocked || !!status?.settingsError || !validDefault || !validMode || !validEffort || !validStall || !validExtras, onClick: () => void load('config', draft) }, '保存设置'))), !validDefault || !validMode || !validEffort ? h('p', { role: 'alert' }, '请选择有效的权限模式、推理强度与已启用的默认模型。') : null) : null, h('details', { style: box, 'aria-label': '运行记录' }, h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, `运行记录（${status?.runs.length ?? 0}）`), h('p', { style: { fontSize: '12px' } }, '当前进程内存最近 5 条，每 2 秒刷新；不保存提示词或原始输出。'), h('div', { style: { maxHeight: '360px', overflowY: 'auto' } }, ...(status?.runs.length ? status.runs.map(renderRun) : [h('p', null, '暂无运行记录')]))));
 }
 const progressKind = 'codebuddy-link-progress';
 function progressStep(event) {

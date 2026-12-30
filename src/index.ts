@@ -3,7 +3,7 @@ import '@deepseek-ai/dsh-commands'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { CodeBuddyAdapter } from './adapter.ts'
 import { CODEBUDDY_EFFORTS, resolveConfig } from './config.ts'
-import { resolveEffort } from './effort.ts'
+import { resolveModelEffort } from './effort.ts'
 import { CallRuntime } from './runtime.ts'
 import { runSideCommand } from './side.ts'
 import { SettingsStore } from './settings.ts'
@@ -78,7 +78,7 @@ export function apply(ctx: Context, entry: Record<string, unknown> = {}): void {
       parameters: {
         prompt: { type: 'string', required: true, description: 'Self-contained question or task.' },
         model: { type: 'string', description: 'Exact CodeBuddy model ID, or default.' },
-        reasoningEffort: { type: 'string', description: `Override thinking effort (${CODEBUDDY_EFFORTS.join(', ')}). Omit to inherit plugin default; auto uses CLI default.` },
+        reasoningEffort: { type: 'string', description: `Use only levels supported by the selected model (${CODEBUDDY_EFFORTS.filter(id => id !== 'ultracode').join(', ')}). Omit to inherit a compatible plugin default or use auto for the CLI default.` },
       },
       output: { schema: {type: 'string'}, render: (_args, value) => [{type: 'text', text: value}] },
       async execute(args, exec) {
@@ -91,7 +91,7 @@ export function apply(ctx: Context, entry: Record<string, unknown> = {}): void {
         const model = args.model || config.defaultModel
         if (!config.models.includes(model) || config.hiddenModels.includes(model)) throw new Error('CodeBuddy model is not enabled in settings')
         for await (const event of runtime.run({ prompt: args.prompt, cwd: cwd || process.cwd(), bin: config.codebuddyBin || undefined,
-          effort: resolveEffort(args.reasoningEffort, config.reasoningEffort),
+          effort: resolveModelEffort(config, model, args.reasoningEffort),
           model: model === 'default' ? undefined : model, permissionMode: config.permissionMode, tools: config.tools,
           timeoutMs: config.timeoutMs, signal: exec.signal, sessionId: agent?.session?.header?.id }, 'ask')) {
           if (event.type === 'text') text += event.delta

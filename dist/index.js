@@ -2,7 +2,7 @@ import '@deepseek-ai/dsh-commands';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { CodeBuddyAdapter } from "./adapter.js";
 import { CODEBUDDY_EFFORTS, resolveConfig } from "./config.js";
-import { resolveEffort } from "./effort.js";
+import { resolveModelEffort } from "./effort.js";
 import { CallRuntime } from "./runtime.js";
 import { runSideCommand } from "./side.js";
 import { SettingsStore } from "./settings.js";
@@ -82,7 +82,7 @@ export function apply(ctx, entry = {}) {
             parameters: {
                 prompt: { type: 'string', required: true, description: 'Self-contained question or task.' },
                 model: { type: 'string', description: 'Exact CodeBuddy model ID, or default.' },
-                reasoningEffort: { type: 'string', description: `Override thinking effort (${CODEBUDDY_EFFORTS.join(', ')}). Omit to inherit plugin default; auto uses CLI default.` },
+                reasoningEffort: { type: 'string', description: `Use only levels supported by the selected model (${CODEBUDDY_EFFORTS.filter(id => id !== 'ultracode').join(', ')}). Omit to inherit a compatible plugin default or use auto for the CLI default.` },
             },
             output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
             async execute(args, exec) {
@@ -100,7 +100,7 @@ export function apply(ctx, entry = {}) {
                 if (!config.models.includes(model) || config.hiddenModels.includes(model))
                     throw new Error('CodeBuddy model is not enabled in settings');
                 for await (const event of runtime.run({ prompt: args.prompt, cwd: cwd || process.cwd(), bin: config.codebuddyBin || undefined,
-                    effort: resolveEffort(args.reasoningEffort, config.reasoningEffort),
+                    effort: resolveModelEffort(config, model, args.reasoningEffort),
                     model: model === 'default' ? undefined : model, permissionMode: config.permissionMode, tools: config.tools,
                     timeoutMs: config.timeoutMs, signal: exec.signal, sessionId: agent?.session?.header?.id }, 'ask')) {
                     if (event.type === 'text')

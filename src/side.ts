@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
-import { resolveEffort } from './effort.ts'
+import { resolveModelEffort } from './effort.ts'
 import type { CallRuntime } from './runtime.ts'
 import type { SettingsStore } from './settings.ts'
 
@@ -26,7 +26,7 @@ export async function runSideCommand(store: SettingsStore, runtime: CallRuntime,
 
   let cwd: string | undefined
   try {
-    const effort = resolveEffort(config.sideEffort || undefined, config.reasoningEffort)
+    const effort = resolveModelEffort(config, model, undefined, config.sideEffort || config.reasoningEffort)
     // Keep project-local CLI instructions and hooks out of this standalone call.
     const bin = /[\\/]/.test(config.codebuddyBin) ? resolve(config.workspaceRoot, config.codebuddyBin) : config.codebuddyBin || undefined
     cwd = await mkdtemp(resolve(tmpdir(), 'codebuddy-side-'))

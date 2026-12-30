@@ -28,7 +28,7 @@ npm install -g @tencent-ai/codebuddy-code
 需要本机安装 Git。公开仓库使用 HTTPS，不要求 SSH 密钥。将 `web` 替换成实际使用的 DSH profile：
 
 ```sh
-dsh plugin --profile web add "git+https://github.com/liubaicai/dsh-codebuddy-link.git#v0.5.0"
+dsh plugin --profile web add "git+https://github.com/liubaicai/dsh-codebuddy-link.git#v0.5.1"
 ```
 
 仓库**包含已构建的 dist**，安装不依赖 TypeScript、开发依赖或安装时构建脚本。CI 会重新构建并检查提交的产物，避免源码与产物不一致。
@@ -41,13 +41,13 @@ dsh plugin --profile web add "git+https://github.com/liubaicai/dsh-codebuddy-lin
 
 ### 3. 无 Git 安装：使用 Release 包
 
-从 [v0.5.0 发布页](https://github.com/liubaicai/dsh-codebuddy-link/releases/tag/v0.5.0) 下载 `.tgz`，可使用同页 `SHA256SUMS.txt` 核对 SHA-256。进入下载目录后执行：
+从 [v0.5.1 发布页](https://github.com/liubaicai/dsh-codebuddy-link/releases/tag/v0.5.1) 下载 `.tgz`，可使用同页 `SHA256SUMS.txt` 核对 SHA-256。进入下载目录后执行：
 
 ```powershell
-dsh plugin --profile web add .\dsh-codebuddy-link-0.5.0.tgz
+dsh plugin --profile web add .\dsh-codebuddy-link-0.5.1.tgz
 ```
 
-macOS/Linux 使用 `./dsh-codebuddy-link-0.5.0.tgz`。本地文件请带 `./`、`.\` 或使用绝对路径，不要只给裸文件名。
+macOS/Linux 使用 `./dsh-codebuddy-link-0.5.1.tgz`。本地文件请带 `./`、`.\` 或使用绝对路径，不要只给裸文件名。
 
 ### 4. 启用与升级
 
@@ -74,7 +74,7 @@ GitHub 安装或 Actions 不会读取你的 CodeBuddy 凭据；模型请求只�
 
 [官方定价文档](https://www.codebuddy.cn/docs/ide/Account/pricing) 说明 CodeBuddy 与 WorkBuddy 同一账号积分共享。进入设置面板、完成浏览器授权或点击“刷新账户”时，插件向中国区官方 `https://www.codebuddy.cn/v2/billing/meter/get-user-resource` 发起只读查询；不轮询，不执行签到、购买、token 刷新或登录写回。仅识别的个人积分资源会显示余额，认证失败、格式变化或结果不完整时显示“需要登录 / 暂不可用”，不会用 token usage 估算积分。
 
-**设置页只提供浏览器授权，不再提供 JSON 导入或其 HTTP 端点。** 点击“添加账户”，打开官方链接，授权后点击“检查登录结果”；可以取消，约 10 分钟过期。最多 20 个账户；重复登录同一身份更新原账户，重新授权必须使用同一身份。
+**设置页只提供浏览器授权，不再提供 JSON 导入或其 HTTP 端点。** 点击“添加账户”或“重新授权”，再点击“打开浏览器登录”。保持设置面板打开，插件每 2 秒自动检查一次登录结果，授权成功后自动刷新账户和模型列表。也可以手动检查或取消登录，链接约 10 分钟后过期。最多 20 个账户，重复登录同一身份更新原账户，重新授权必须使用同一身份。
 
 凭据由服务端单独保存到 `${DSH_HOME}/plugins/dsh-codebuddy-link/accounts.json`（默认 `~/.dsh/...`），只保存 access token 和用户 ID，不保存 refresh token。状态接口只返回非敏感元数据，不返回凭据或用户 ID，也不写浏览器本地存储。文件是明文秘密，创建时使用 0600 权限；Windows 仍需通过系统 ACL 保护 DSH 用户目录。凭据存储路径及其祖先目录不允许符号链接或 Windows junction；请将 `DSH_HOME` 指向实际目录。不要提交仓库或上传聊天。远程访问必须使用 HTTPS 和主机认证，禁止在公开未认证实例使用。
 
@@ -110,7 +110,7 @@ Cordis 插件名为 `dsh-codebuddy-link`。优先级为 **面板已保存设置 
 | `workspaceRoot` | `DSH_CODEBUDDY_WORKSPACE_ROOT` | 当前 DSH session 工作目录；ACP 原生执行必需，缺失时拒绝启动 |
 | `dangerouslySkipPermissions` | `DSH_CODEBUDDY_DANGEROUSLY_SKIP_PERMISSIONS` | `false`；仅 provider ACP 主调用生效，传入 `--dangerously-skip-permissions`，不影响 `codebuddy_ask` |
 | `timeoutMs` | `DSH_CODEBUDDY_TIMEOUT_MS` | `600000`，毫秒。用于 ACP 初始化、创建会话和切换模型的单次协议请求，以及独立委派和后台 print 调用的总执行预算。排队时间单独计算 |
-| `reasoningEffort` | `DSH_CODEBUDDY_REASONING_EFFORT` | `auto`；主模型与独立委派共享默认值，允许 `auto/minimal/low/medium/high/xhigh/max/ultracode` |
+| `reasoningEffort` | `DSH_CODEBUDDY_REASONING_EFFORT` | 默认 `auto`，主模型与独立委派共享。具体档位以各模型的官方目录为准 |
 | `maxConcurrency` | `DSH_CODEBUDDY_MAX_CONCURRENCY` | `2`；整数 1–16，当前插件实例内共享并发槽位 |
 | `queueTimeoutMs` | `DSH_CODEBUDDY_QUEUE_TIMEOUT_MS` | `600000`；整数 1–2147483647，排队预算 |
 | `stallWarnMs` | `DSH_CODEBUDDY_STALL_WARN_MS` | `600000`（10 分钟）。对应设置页「无进展超时（分钟）」，达到阈值时在运行记录中提醒。整数 0–2147483647 毫秒，0 关闭提醒 |
@@ -150,15 +150,19 @@ Cordis 插件名为 `dsh-codebuddy-link`。优先级为 **面板已保存设置 
 
 旧版本插件曾提供 `executionMode`（`bridge`/`autonomous`）开关与 `DSH_CODEBUDDY_EXECUTION_MODE` 环境变量。该配置已退役：保存的旧值在加载时被丢弃并自动迁移到 ACP，设置接口收到的同名键会被忽略且不再持久化，任何旧值都不能把 provider 降级回 DSH 工具协议。
 
-## 思考强度、调用诊断与排队（0.3.18）
+## 思考强度、调用诊断与排队
 
-思考强度优先级：**本次调用显式值 > 面板/插件默认值 > `auto`**。会话模型的思考等级与 `codebuddy_ask` 的 `reasoningEffort` 参数遵循同一规则；显式 `auto` 不传 `--effort`，不会继承默认的 `high` 等值。无效值直接报错，不静默回退。CLI/具体模型是否支持、是否实际采用该等级仍由上游决定；不保证最大思考或最大上下文。
+**升级到 v0.5.1 后，先打开「设置 → CodeBuddy」获取一次模型列表。** 会话的思考等级、设置页的默认推理强度和旁路推理强度会跟随各自的模型变化。选择具体模型才能看到它支持的档位。`codebuddy/default` 由 CLI 决定实际模型，只提供 `auto`。
+
+插件在获取模型列表时读取 CodeBuddy 官方 `/v3/config` 中的 `reasoning.supportedEfforts`，同时保存官方默认档位 `defaultEffort` 和允许关闭思考的标记 `canDisableThinking`。这些信息随目录刷新并保存在本地，重启后可继续使用。账户池只展示各账户为同一模型共同声明的档位。切换账户或模式、启停或删除账户后，请点击「获取模型列表」重新加载档位。仅有 `reasoning.effort` 或缺少档位列表时，只提供 `auto`。`ultracode` 属于工作流模式，已移出模型档位。
+
+例如，某模型声明 `low / high / max`，选择器就提供这三档和 `auto`。**`auto` 让 CLI 自行决定**，插件省略 `--effort`，并不会关闭思考。旁路命令还可以选择跟随默认推理强度。切换模型后，继承的档位如果不兼容，本次调用按 `auto` 处理。会话或 `codebuddy_ask` 显式指定不支持的档位时会报错，请改选 `auto` 或该模型支持的档位。
 
 设置页“运行记录”和 `/codebuddy runs` 区分请求模型、CLI 返回模型（缺失为未知）、请求思考强度、DSH 声明的上下文预算及来源。**上下文预算不是 CLI 上下文覆盖；服务端实际推理强度未确认。** 仅当 CLI 返回有效的 `total_credits` / `total_cost_usd` 时显示积分/美元费用；缺失为未知，真实 0 保留，不按 token 或价格表推算。
 
 主模型、后台请求和独立委派共享账户调度及全局队列。托管账户先取得每账户槽位（固定 1），再进入全局 FIFO 队列；账户队列和全局队列各最多 64 个等待请求，各自使用排队预算。不同账户可并行，等待同一账户不会阻塞其他账户；队列满、排队超时、执行超时和取消不会自动重试或切换模型。排队取消不启动 CLI，执行取消/超时回收进程树后才释放槽位。队列只在当前插件实例生效，不提供跨 DSH 进程/多实例的全局限流。调高并发数立即唤醒队列，调低不杀死已有进程；思考强度和排队预算修改只影响新调用，已进入某一队列的请求保留该阶段预算。独立委派的宿主总时限为执行预算 + 2 × 排队预算 + 5 秒，最多 2147483647 毫秒；宿主自身更短的截止时间仍可能提前取消。
 
-状态包括排队、启动、等待响应、响应中、完成、失败、取消。正文、思考、工具更新、原生终端增量输出和已确认的候选模型切换都会更新进展时间。达到设置值后，运行记录显示「长时间无进展，仍在等待」。ACP 任务继续运行，直到 CLI 返回结果、用户取消或发生明确错误。修改提醒阈值对运行中的任务立即生效。进入面板时自动查询一次账户，账户可用后自动获取模型列表；手动刷新账户同样按此顺序执行。面板挂载期间每 2 秒只读取本机状态，不轮询账户积分、模型列表或 OAuth，不覆盖未保存设置。
+状态包括排队、启动、等待响应、响应中、完成、失败、取消。正文、思考、工具更新、原生终端增量输出和已确认的候选模型切换都会更新进展时间。达到设置值后，运行记录显示「长时间无进展，仍在等待」。ACP 任务继续运行，直到 CLI 返回结果、用户取消或发生明确错误。修改提醒阈值对运行中的任务立即生效。进入面板时自动查询一次账户，账户可用后自动获取模型列表；手动刷新账户同样按此顺序执行。面板每 2 秒读取本机状态，等待浏览器授权时改为检查登录结果。定时检查不轮询积分或模型列表，也不会覆盖未保存的设置。
 
 设置页运行记录仅存在进程内存，按调用入队顺序只保留最近 5 条记录（不限状态），重启清空；面板在“保存设置”下方显示，新调用在前。旧记录移出历史不会取消调用或改变队列调度。仅保留白名单元数据，不记录提示词、回复、工作目录、原始 CLI 事件、凭据或原始错误文本。模型标识限制长度/字符并拒绝 URL、绝对路径及遍历片段；这不是能识别伪装成合法模型 ID 的任意秘密的检测器。原有 `/codebuddy status` 仍展示管理员配置（含 CLI/工作目录），分享时请自行检查。
 

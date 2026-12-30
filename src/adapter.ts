@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path'
 import { LlmAdapter, type GenerateOptions, type LlmModelInfo, type LlmResolvedModelInfo, type ReasoningEffortId, type StreamChunk, type TokenUsage } from '@deepseek-ai/dsh-llm'
-import { CODEBUDDY_EFFORTS, type CodeBuddyEffort, type PluginConfig } from './config.ts'
-import { resolveEffort } from './effort.ts'
+import type { PluginConfig } from './config.ts'
+import { modelEfforts, resolveModelEffort } from './effort.ts'
 import { CallRuntime } from './runtime.ts'
 import { autonomousSystemPrompt, buildPrompt, buildSystemPrompt } from './prompt.ts'
 import { runCodeBuddy } from './runner.ts'
@@ -11,7 +11,7 @@ import { CodeBuddyLimitError } from './acp-error.ts'
 export type Runner = typeof runCodeBuddy
 
 export { CODEBUDDY_EFFORTS, type CodeBuddyEffort } from './config.ts';
-const EFFORT_LABELS: Record<CodeBuddyEffort, string> = { auto: 'CLI 默认', minimal: '极简', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最大', ultracode: 'ultracode' };
+const EFFORT_LABELS = { minimal: '极简', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最大' };
 export class CodeBuddyAdapter extends LlmAdapter {
   private readonly config: PluginConfig
   private readonly runner: Runner | undefined
@@ -31,12 +31,17 @@ export class CodeBuddyAdapter extends LlmAdapter {
     return this.config.models.filter(id => !this.config.hiddenModels.includes(id)).map(id => ({ provider: 'codebuddy', id, name: id === 'default' ? 'CodeBuddy (CLI default)' : id, inputModalities: ['text'] }))
   }
   override async resolveModel(_provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    const levels = modelEfforts(this.config.modelReasoning, model)
+    const defaultLevel = levels.find(id => id === this.config.modelReasoning[model]?.defaultEffort)
     return {
       provider: 'codebuddy', id: model, name: model === 'default' ? 'CodeBuddy (CLI default)' : model, inputModalities: ['text'],
       context: { contextWindow: model === 'default' ? this.config.contextWindow : (this.config.modelContext[model] ?? this.config.contextWindow) },
       // Exposing reasoning efforts makes DSH render its 思考等级 picker; the
       // chosen value flows back as options.reasoningEffort into --effort.
-      reasoning: { efforts: CODEBUDDY_EFFORTS.map(id => ({ id: id as ReasoningEffortId, name: id === 'ultracode' ? id : `${id} ${EFFORT_LABELS[id]}` })) },
+      reasoning: { efforts: [
+        { id: 'auto' as ReasoningEffortId, name: defaultLevel ? `auto 默认 ${defaultLevel}` : 'auto CLI 默认' },
+        ...levels.map(id => ({ id: id as ReasoningEffortId, name: `${id} ${EFFORT_LABELS[id]}` })),
+      ] },
     }
   }
   override async prepareCall(provider: string, model: string, signal?: AbortSignal) {
@@ -100,8 +105,8 @@ export class CodeBuddyAdapter extends LlmAdapter {
         // Keep CodeBuddy's native system prompt/tool guidance in autonomous mode.
         ...(autonomous ? { appendSystemPrompt: autonomousSystemPrompt(options.system) } : { systemPrompt: buildSystemPrompt(options.system, false) }),
         cwd, bin: cfg.codebuddyBin || undefined,
-        model: (options.model || cfg.defaultModel) === 'default' ? undefined : (options.model || cfg.defaultModel),
-        effort: resolveEffort(options.reasoningEffort, cfg.reasoningEffort),
+        model: selectedModel === 'default' ? undefined : selectedModel,
+        effort: resolveModelEffort(cfg, selectedModel, options.reasoningEffort),
         permissionMode: autonomous ? cfg.permissionMode : 'dontAsk', tools: autonomous ? 'default' : '',
         ...(autonomous ? {
           dangerouslySkipPermissions: cfg.dangerouslySkipPermissions,

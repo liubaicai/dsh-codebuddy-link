@@ -360,11 +360,33 @@ test('expired account refresh cannot starve unrelated healthy account diagnostic
   }
 })
 
+test('account pool intersects declared levels without changing each account catalog', async t => {
+  const {store, accounts} = fixture(t)
+  const {a} = await seed(store)
+  await accounts.configure({mode:'pool'})
+  const first = {supportedEfforts:['low','high'],defaultEffort:'low',canDisableThinking:true}
+  const second = {supportedEfforts:['high','max'],defaultEffort:'max',canDisableThinking:false}
+  t.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => {
+    const authorization = new Headers(init.headers).get('authorization')
+    if (!authorization || String(url).startsWith('https://models.dev/')) return new Response('{}', {status:401})
+    const isFirst = authorization === `Bearer ${tokenA}`
+    const models = [{id:'shared',reasoning:isFirst ? first : second}, {id:'unknown',reasoning:isFirst ? first : undefined},
+      ...(isFirst ? [{id:'exclusive',reasoning:first}] : [])]
+    return new Response(JSON.stringify({code:0,data:{models,agents:[{name:'cli',models:models.map(m => m.id)}]}}))
+  })
+  const {models} = await accounts.discover()
+  assert.deepEqual(models.map(m => m.reasoning),[{supportedEfforts:['high']},undefined,first])
+  assert.deepEqual(accounts.snapshot().accounts.find(row => row.id === a.id)?.catalogModels?.[0]?.reasoning,first)
+  await accounts.configure({mode:'fixed', accountId:a.id})
+  assert.deepEqual((await accounts.discover()).models[0]?.reasoning,first)
+})
+
 test('real account HTTP service/store supports offline metadata CRUD/select/status and rejects malicious wire keys', async t => {
   const { dir, store, accounts, runtime } = fixture(t)
   // Account creation is the successful OAuth persistence boundary, not a token-import HTTP API.
   const { a, b } = await seed(store)
   const settings = new SettingsStore({}, join(dir, 'settings.json'))
+  settings.update({modelReasoning:{hy3:{supportedEfforts:['high']}}})
   const routes = new Map<string, Parameters<WebServerLike['register']>[0]['handler']>()
   let notifications = 0, externalRequests = 0
   const localFetch = globalThis.fetch
@@ -406,8 +428,10 @@ test('real account HTTP service/store supports offline metadata CRUD/select/stat
   assert.equal(initial.body.accountPool.selectedAccountId, a.id)
   const updated = await send('account/update', { id: a.id, name: 'Primary account' })
   assert.equal(updated.status, 200)
+  assert.deepEqual(updated.body.config.modelReasoning,{hy3:{supportedEfforts:['high']}})
   assert.equal(store.list().find(row => row.id === a.id)!.name, 'Primary account')
   assert.equal((await send('account/select', { mode: 'fixed', accountId: b.id })).status, 200)
+  assert.deepEqual(new SettingsStore({},settings.path).config.modelReasoning,{})
   assert.equal(store.snapshot().selectedAccountId, b.id)
   assert.equal((await send('account/select', { mode: 'pool' })).status, 200)
   assert.equal(store.snapshot().mode, 'pool')

@@ -83,22 +83,55 @@ test('panel updates preserve legacy administrator settings while internal metada
   } finally { rmSync(dir, {recursive:true, force:true}) }
 })
 
-test('model discovery still persists trusted context metadata after panel updates are restricted', async () => {
+test('model reasoning is internal, validates ids and does not persist arbitrary upstream fields', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cb-reasoning-settings-'))
+  t.after(() => rmSync(dir, {recursive:true, force:true}))
+  const store = new SettingsStore({}, join(dir,'settings.json'))
+  assert.deepEqual(store.config.modelReasoning, {})
+  for (const id of ['__proto__','constructor','prototype','toString','bad/path','default']) {
+    assert.throws(() => store.update({modelReasoning:{[id]:{supportedEfforts:['high']}}}), /modelReasoning/)
+  }
+  store.update({modelReasoning:{known:{supportedEfforts:['medium','max','PRIVATE'], defaultEffort:'PRIVATE', secret:'PRIVATE'}}})
+  assert.doesNotMatch(readFileSync(store.path,'utf8'), /PRIVATE/)
+  assert.deepEqual(new SettingsStore({},store.path).config.modelReasoning,{known:{supportedEfforts:['medium','max']}})
+})
+
+test('discovery persists trusted windows, replaces stale levels and notifies the live adapter only on change', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cb-discovery-settings-'))
   const routes = new Map<string, Parameters<WebServerLike['register']>[0]['handler']>()
   const store = new SettingsStore({modelContext:{existing:128000}}, join(dir,'settings.json'))
   const message = '已获取中国区官方 CLI 目录。 模型候选未验证账户可用权限；实际调用仍受地区、账户权限与余额限制。'
-  const dispose = registerSettingsRoutes({register(route){routes.set(route.path,route.handler)}}, store, () => {}, undefined, undefined,
-    async () => ({models:[{id:'discovered',name:'Discovered',contextWindow:262144}],message}))
+  const reasoning = {supportedEfforts:['low','high'],defaultEffort:'high',canDisableThinking:true}
+  const model = {id:'discovered',name:'Discovered',contextWindow:262144}
+  let updates = 0
+  let models: (typeof model & {reasoning?: typeof reasoning})[] = [{...model,reasoning}]
+  const dispose = registerSettingsRoutes({register(route){routes.set(route.path,route.handler)}}, store, () => {updates++}, undefined, undefined,
+    async () => ({models,message}))
   const server = createServer((req,res) => routes.get(req.url!)!(req,res))
   await new Promise<void>(resolve => server.listen(0,'127.0.0.1',resolve))
   const base = `http://127.0.0.1:${(server.address() as {port:number}).port}/plugins/codebuddy-link/`
   try {
-    const response = await fetch(base+'models',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})
-    assert.equal(response.status,200)
-    assert.equal((await response.json() as {modelMessage:string}).modelMessage,message)
+    const refresh = async () => {
+      const response = await fetch(base+'models',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})
+      assert.equal(response.status,200)
+      const result = await response.json() as {modelMessage:string;config:{modelReasoning:unknown}}
+      assert.equal(result.modelMessage,message)
+      return result.config.modelReasoning
+    }
+    assert.deepEqual(await refresh(),{discovered:reasoning})
     assert.deepEqual(new SettingsStore({}, store.path).config.modelContext,{existing:128000,discovered:262144})
-    assert.equal((await (await fetch(base+'status')).json() as {modelMessage:string}).modelMessage,message)
+    assert.deepEqual(new SettingsStore({}, store.path).config.modelReasoning,{discovered:reasoning})
+    const status = await (await fetch(base+'status')).json() as {modelMessage:string;config:{modelReasoning:unknown}}
+    assert.equal(status.modelMessage,message)
+    assert.deepEqual(status.config.modelReasoning,{discovered:reasoning})
+    await refresh()
+    models = []
+    assert.deepEqual(await refresh(),{discovered:reasoning})
+    assert.equal(updates,1)
+    models = [model]
+    assert.deepEqual(await refresh(),{})
+    assert.equal(updates,2)
+    assert.deepEqual(new SettingsStore({},store.path).config.modelReasoning,{})
   } finally {dispose();server.closeAllConnections();await new Promise<void>(resolve => server.close(() => resolve()));rmSync(dir,{recursive:true,force:true})}
 })
 
@@ -341,6 +374,7 @@ test('HTTP settings enforce method, same origin, JSON and publish refresh status
       assert.deepEqual(restored.config[key as keyof typeof controls], value, key)
     }
     for (const patch of [{tools:'default'}, {maxConcurrency:3}, {queueTimeoutMs:6000}, {timeoutMs:0}, {stallWarnMs:-1}, {stallWarnMs:null}, {modelContext:{hy3:1}},
+      {modelReasoning:{hy3:{supportedEfforts:['high']}}},
       {agent:'--flag'}, {addDirs:['./relative']}, {autoCompact:100000}, {strictMcp:'true'}, {sideModel:'missing'}, {followProgress:null}, {showHeaderBadge:1}]) {
       const rejected = await fetch(base+'/config',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({permissionMode:'acceptEdits', ...patch})})
       assert.equal(rejected.status,400)

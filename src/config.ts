@@ -7,6 +7,30 @@ export function isCodeBuddyEffort(value: unknown): value is CodeBuddyEffort {
   return typeof value === 'string' && (CODEBUDDY_EFFORTS as readonly string[]).includes(value)
 }
 
+export interface ModelReasoning {
+  supportedEfforts: string[]
+  defaultEffort?: string
+  canDisableThinking?: boolean
+}
+
+/** Keep only explicit model levels. CLI defaults and workflow modes are not levels. */
+export function parseModelReasoning(value: unknown): ModelReasoning | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const {supportedEfforts, defaultEffort, canDisableThinking} = value as Record<string, unknown>
+  if (!Array.isArray(supportedEfforts)) return
+  const levels = [...new Set<string>(supportedEfforts.filter(id => isCodeBuddyEffort(id) && id !== 'auto' && id !== 'ultracode'))]
+  if (!levels.length) return
+  return {
+    supportedEfforts: levels,
+    ...(typeof defaultEffort === 'string' && levels.includes(defaultEffort) ? {defaultEffort} : {}),
+    ...(typeof canDisableThinking === 'boolean' ? {canDisableThinking} : {}),
+  }
+}
+
+export function isCatalogModelId(id: unknown): id is string {
+  return isRequestModelIdentifier(id) && id !== 'default' && id !== 'prototype' && !Object.hasOwn(Object.prototype, id)
+}
+
 export interface AcpOptions {
   agent: string
   addDirs: string[]
@@ -57,6 +81,8 @@ export interface PluginConfig extends AcpOptions {
   contextWindow: number
   /** Per-model context windows (models.dev) persisted by model discovery. */
   modelContext: Record<string, number>
+  /** Explicit reasoning levels from the selected official CLI catalog. */
+  modelReasoning: Record<string, ModelReasoning>
   maxPromptChars: number
   askTool: boolean
   sideEnabled: boolean
@@ -128,6 +154,14 @@ export function resolveConfig(entry: Record<string, unknown> = {}, env = process
     if (!Number.isSafeInteger(size) || size <= 0) throw new Error(`Invalid context window for ${id}`)
     modelContext[id] = size
   }
+  const {modelReasoning: rawReasoning = {}} = entry
+  if (!rawReasoning || typeof rawReasoning !== 'object' || Array.isArray(rawReasoning)) throw new Error('modelReasoning must be an object')
+  const modelReasoning: Record<string, ModelReasoning> = {}
+  for (const [id, metadata] of Object.entries(rawReasoning)) {
+    if (!isCatalogModelId(id)) throw new Error('Invalid modelReasoning id')
+    const reasoning = parseModelReasoning(metadata)
+    if (reasoning) modelReasoning[id] = reasoning
+  }
   return {
     enabled: bool('enabled', 'DSH_CODEBUDDY_ENABLED', true),
     codebuddyBin: string('codebuddyBin', 'DSH_CODEBUDDY_BIN'),
@@ -143,7 +177,7 @@ export function resolveConfig(entry: Record<string, unknown> = {}, env = process
     queueTimeoutMs: boundedInteger('queueTimeoutMs', 'DSH_CODEBUDDY_QUEUE_TIMEOUT_MS', 600000, 1, 2147483647),
     stallWarnMs: boundedInteger('stallWarnMs', 'DSH_CODEBUDDY_STALL_WARN_MS', 600000, 0, 2147483647),
     contextWindow: number('contextWindow', 'DSH_CODEBUDDY_CONTEXT_WINDOW', 128000),
-    modelContext,
+    modelContext, modelReasoning,
     maxPromptChars: number('maxPromptChars', 'DSH_CODEBUDDY_MAX_PROMPT_CHARS', 1000000),
     askTool: bool('askTool', 'DSH_CODEBUDDY_ASK_TOOL', true),
     sideEnabled: settingBoolean('sideEnabled', entry.sideEnabled, true),

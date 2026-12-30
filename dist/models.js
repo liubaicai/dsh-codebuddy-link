@@ -1,6 +1,7 @@
 import { parseCredential } from "./auth.js";
 import { CODEBUDDY_COMPAT_USER_AGENT } from "./compatibility.js";
-import { isRequestModelIdentifier, isReturnedModelIdentifier } from "./model-id.js";
+import { isCatalogModelId, parseModelReasoning } from "./config.js";
+import { isReturnedModelIdentifier } from "./model-id.js";
 const CN_ENDPOINT = 'https://www.codebuddy.cn/v3/config';
 const INTERNATIONAL_ENDPOINT = 'https://www.codebuddy.ai/v3/config';
 const MODELS_DEV_ENDPOINT = 'https://models.dev/api.json';
@@ -52,7 +53,7 @@ export function parseContextRegistry(value) {
 function object(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
 }
-/** Projects only known CLI model ids/names; never returns URLs, API keys or arbitrary metadata. */
+/** Project only CLI model ids, names and allowlisted reasoning metadata. */
 export function parseModelConfiguration(value) {
     const config = object(value);
     if (!config || !Array.isArray(config.models) || config.models.length > MAX_MODELS || !Array.isArray(config.agents) || config.agents.length > MAX_MODELS)
@@ -63,19 +64,20 @@ export function parseModelConfiguration(value) {
     const definitions = new Map();
     for (const value of config.models) {
         const model = object(value);
-        if (model && isRequestModelIdentifier(model.id) && !definitions.has(model.id))
+        if (model && isCatalogModelId(model.id) && !definitions.has(model.id))
             definitions.set(model.id, model);
     }
     const seen = new Set(), result = [];
     for (const id of cli.models) {
-        if (!isRequestModelIdentifier(id) || seen.has(id))
+        if (!isCatalogModelId(id) || seen.has(id))
             continue;
         seen.add(id);
         const model = definitions.get(id);
         if (!model || model.hidden === true || model.disabled === true)
             continue;
         const name = typeof model.name === 'string' && model.name.trim() && model.name.length <= 256 && !/[\x00-\x1f\x7f]/.test(model.name) ? model.name : id;
-        result.push({ id, name });
+        const reasoning = model.supportsReasoning === false ? undefined : parseModelReasoning(model.reasoning);
+        result.push({ id, name, ...(reasoning ? { reasoning } : {}) });
     }
     return result;
 }

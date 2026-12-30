@@ -271,7 +271,8 @@ test('managed ready account supersedes legacy quota gate; empty and unauthentica
 });
 
 test('discovered model chips toggle visibility and save only changed settings', async () => {
-  const discovered = {...payload(), catalogModels:[...payload().catalogModels, {id:'discovered-id', name:'Discovered'}]};
+  const discovered = {...payload(), config:{...payload().config, modelReasoning:{'discovered-id':{supportedEfforts:['low','high']}}},
+    catalogModels:[...payload().catalogModels, {id:'discovered-id', name:'Discovered'}]};
   const app = mounted([{value:payload()}, {value:discovered}, {value:discovered}]); app.render(); await settle();
   button(app.render(), '获取模型列表').props.onClick(); await settle();
   assert.equal(modelChip(app.render(), 'discovered-id').props['aria-pressed'], false);
@@ -280,12 +281,71 @@ test('discovered model chips toggle visibility and save only changed settings', 
   assert.equal(control(app.render(), '默认模型', 'select').props.value, 'discovered-id');
   control(app.render(), '默认模型', 'select').props.onChange({target:{value:'discovered-id'}});
   control(app.render(), '权限模式', 'select').props.onChange({target:{value:'acceptEdits'}});
-  control(app.render(), '默认推理强度', 'select').props.onChange({target:{value:'ultracode'}});
+  control(app.render(), '默认推理强度', 'select').props.onChange({target:{value:'high'}});
   const save = button(app.render(), '保存设置'); save.props.onClick(); save.props.onClick(); await settle();
   assert.equal(app.calls.length, 5);
   assert.deepEqual(JSON.parse(app.calls[4]!.init.body), {permissionMode:'acceptEdits',
-    models:['basic','hidden','custom','discovered-id'], hiddenModels:['hidden','basic'], defaultModel:'discovered-id', reasoningEffort:'ultracode'});
+    models:['basic','hidden','custom','discovered-id'], hiddenModels:['hidden','basic'], defaultModel:'discovered-id', reasoningEffort:'high'});
   assert.match(content(app.render()), /设置已保存/);
+});
+
+test('main and side selectors follow their own model, including inherited and hidden model changes', async () => {
+  const modelReasoning = {basic:{supportedEfforts:['low','high','high','ultracode','PRIVATE'],defaultEffort:'high'},
+    custom:{supportedEfforts:['max'],defaultEffort:'max'}};
+  const data = {...payload(), config:{...payload().config, modelReasoning,reasoningEffort:'high',sideEffort:'low'}};
+  const app = mounted([{value:data},{value:data}]); app.render(); await settle();
+  const select = (label:string) => control(app.render(),label,'select');
+  const levels = (label:string) => nodes(select(label)).filter(n => n.type === 'option').map(n => n.props.value);
+  assert.deepEqual(levels('默认推理强度'),['auto','low','high']);
+  assert.deepEqual(levels('旁路推理强度'),['','auto','low','high']);
+  assert.match(content(select('默认推理强度')), /官方默认 high/);
+  assert.match(content(select('旁路推理强度')), /跟随默认推理强度（high）/);
+  assert.doesNotMatch(JSON.stringify(app.state), /PRIVATE|ultracode/);
+  select('默认模型').props.onChange({target:{value:'custom'}});
+  assert.deepEqual(levels('默认推理强度'),['auto','max']);
+  assert.equal(select('默认推理强度').props.value,'auto');
+  assert.equal(select('旁路推理强度').props.value,'auto');
+  select('旁路模型').props.onChange({target:{value:'basic'}});
+  select('旁路推理强度').props.onChange({target:{value:'high'}});
+  assert.deepEqual(levels('旁路推理强度'),['','auto','low','high']);
+  assert.match(content(select('默认推理强度')), /官方默认 max/);
+  assert.match(content(select('旁路推理强度')), /跟随默认推理强度（auto）/);
+  modelChip(app.render(),'basic').props.onClick();
+  assert.equal(select('旁路模型').props.value,'');
+  assert.equal(select('旁路推理强度').props.value,'auto');
+  button(app.render(),'保存设置').props.onClick(); await settle();
+  assert.deepEqual(JSON.parse(app.calls.at(-1)!.init.body),{defaultModel:'custom',hiddenModels:['hidden','basic'],reasoningEffort:'auto',sideEffort:'auto'});
+});
+
+test('refresh uses latest model capabilities with pending edits and sends no metadata', async () => {
+  const data = {...payload(), config:{...payload().config,modelReasoning:{basic:{supportedEfforts:['high','max']}}}};
+  const refreshed = {...payload(), config:{...payload().config,modelReasoning:{basic:{supportedEfforts:['low'], defaultEffort:'PRIVATE'}}}};
+  const app = mounted([{value:data},{value:refreshed},{value:refreshed}]); app.render(); await settle();
+  const select = (label:string) => control(app.render(),label,'select');
+  select('权限模式').props.onChange({target:{value:'plan'}});
+  select('默认推理强度').props.onChange({target:{value:'max'}});
+  select('旁路推理强度').props.onChange({target:{value:'high'}});
+  button(app.render(),'获取模型列表').props.onClick(); await settle();
+  assert.equal(select('默认推理强度').props.value,'auto');
+  assert.equal(select('旁路推理强度').props.value,'auto');
+  assert.deepEqual(nodes(select('默认推理强度')).filter(n => n.type === 'option').map(n => n.props.value),['auto','low']);
+  assert.doesNotMatch(JSON.stringify(app.state), /PRIVATE/);
+  button(app.render(),'保存设置').props.onClick(); await settle();
+  assert.deepEqual(JSON.parse(app.calls.at(-1)!.init.body),{permissionMode:'plan',sideEffort:'auto'});
+});
+
+test('missing model capabilities show only auto, tolerate legacy efforts and preserve unrelated edits', async () => {
+  const data = {...payload(),config:{...payload().config,reasoningEffort:'ultracode',sideEffort:'high'}};
+  const app = mounted([{value:data},{value:data},{value:data}]); app.render(); await settle();
+  for (const label of ['默认推理强度','旁路推理强度']) {
+    const select = control(app.render(),label,'select');
+    assert.equal(select.props.value,'auto');
+    assert.deepEqual(nodes(select).filter(n => n.type === 'option').map(n => n.props.value),label === '默认推理强度' ? ['auto'] : ['','auto']);
+    assert.match(content(select), /未声明可调档位/);
+  }
+  control(app.render(),'权限模式','select').props.onChange({target:{value:'plan'}});
+  app.tick(); await settle(); button(app.render(),'保存设置').props.onClick(); await settle();
+  assert.deepEqual(JSON.parse(app.calls.at(-1)!.init.body),{permissionMode:'plan'});
 });
 
 test('removed runtime settings and tools survive save by being omitted, not reset to defaults', async () => {
@@ -549,10 +609,47 @@ test('browser login starts on click, validates official link, polls manually and
   assert.doesNotMatch(JSON.stringify(app.state), /SHOULD-NOT-RENDER/);
 });
 
+test('opening the login link starts one automatic check per tick and refreshes after success', async () => {
+  const app = mounted([{value:payload()}, {value:startReply()}, {value:payload()}, {error:new Error('offline')},
+    {value:{status:'pending'}}, {value:{status:'ok'}}, {value:payload()}, {value:payload()}, {value:payload()}]);
+  app.render(); await settle(); button(app.render(),'添加账户').props.onClick(); await settle();
+  app.tick(); await settle(); assert.equal(app.calls.at(-1)?.url, '/plugins/codebuddy-link/status');
+  const link = nodes(app.render()).find(node => node.type === 'a')!;
+  link.props.onClick(); link.props.onClick();
+  assert.match(content(app.render()), /正在自动检查/);
+  app.tick(); await settle(); assert.match(content(app.render()), /自动重试/);
+  app.tick(); await settle(); assert.match(content(app.render()), /正在自动检查/);
+  app.tick(); await settle(); assert.match(content(app.render()), /登录信息已更新/);
+  app.tick(); await settle();
+  assert.deepEqual(app.calls.slice(5).map(call => call.url.split('/').pop()), ['poll','poll','poll','refresh','models','status']);
+  for (const call of app.calls.slice(5,8)) assert.deepEqual(JSON.parse(call.init.body), {flowId:'private-flow-id'});
+});
+
+test('automatic checks never overlap and late results cannot undo cancellation or unmount', async () => {
+  for (const cancel of [true,false]) {
+    const slow = deferred();
+    const app = mounted([{value:payload()}, {value:startReply()}, {wait:slow.wait,value:{status:'ok'}}, {value:{status:'cancelled'}}, {value:payload()}]);
+    app.render(); await settle(); button(accountRow(app.render()),'重新授权').props.onClick(); await settle();
+    nodes(app.render()).find(node => node.type === 'a')!.props.onClick();
+    app.tick(); app.tick(); assert.equal(app.calls.length,5);
+    const tree = app.render();
+    assert.equal(button(tree,'取消登录').props.disabled,false);
+    assert.equal(button(tree,'保存设置').props.disabled,true);
+    assert.equal(button(tree,'检查登录结果').props.disabled,true);
+    assert.match(content(tree), /正在自动检查/);
+    if (cancel) { button(app.render(),'取消登录').props.onClick(); await settle(); }
+    else app.cleanup.forEach(dispose => dispose());
+    slow.release(); await settle(); app.tick(); await settle();
+    assert.deepEqual(app.calls.slice(4).map(call => call.url.split('/').pop()), cancel ? ['poll','cancel','status'] : ['poll']);
+    if (cancel) assert.match(content(app.render()), /登录已取消/);
+  }
+});
+
 test('expired browser login releases account controls and does not poll the OAuth service', async () => {
   const app = mounted([{value:payload()}, {value:{...startReply(),expiresIn:1}}, {value:payload()}]);
   app.render(); await settle(); button(app.render(),'添加账户').props.onClick(); await settle();
   assert.equal(button(app.render(),'添加账户').props.disabled,true);
+  nodes(app.render()).find(node => node.type === 'a')!.props.onClick();
   app.tick(); await settle();
   const tree = app.render();
   assert.match(content(tree),/登录链接已过期/);
@@ -838,8 +935,9 @@ test('unmounted account mutation cannot update state', async () => {
 test('settings cards validate and save CLI and display controls without disturbing model selection', async () => {
   const expected = {agent:'reviewer', addDirs:['/project A','/project B'], autoCompact:'200000', toolMode:'minimal', strictMcp:true,
     sideModel:'custom', sideEffort:'high', progressMode:'collapsed', followProgress:false, showHeaderBadge:true};
-  const saved = {...payload(), config:{...payload().config,...expected}};
-  const app = mounted([{value:payload()},{value:saved}]); app.render(); await settle();
+  const initial = {...payload(), config:{...payload().config,modelReasoning:{custom:{supportedEfforts:['high']}}}};
+  const saved = {...payload(), config:{...initial.config,...expected}};
+  const app = mounted([{value:initial},{value:saved}]); app.render(); await settle();
   const named = (label:string) => nodes(app.render()).find(n => n.props['aria-label'] === label)!;
   const choose = (name:string,title:string) => button(named(name),title).props.onClick();
   const type = (label:string,value:string) => named(label).props.onChange({target:{value}});
